@@ -19,6 +19,11 @@
     "keep_last": 10
   },
 
+  "tmdb": {
+    "_comment": "Optional. A free personal TMDB API key lets sets show which films are missing.",
+    "api_key": ""
+  },
+
   "data_dir": "data",
 
   "server": {

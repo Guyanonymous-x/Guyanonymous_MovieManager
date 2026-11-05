@@ -24,7 +24,7 @@ const RES_LABEL = { "2160p": "4K", "1080p": "1080p", "720p": "720p", "576p": "57
 // ------------------------------------------------------------------ state
 const blank = () => ({ q: "", kind: "movie", year_from: "", year_to: "", person: [], genre: [], not_genre: [], res: [],
   flags: [], audio_lang: "", sub_lang: "", country: [], tag: [], status: [], drive: [], played: "", review_text: "",
-  sort: "", view: "grid" });
+  sort: "", view: "grid", tab: "titles", set_source: "", set_incomplete: "", set_sort: "", tv_flag: "", tv_sort: "" });
 let S = blank();
 let server = { local: false, drives: [] };
 let page = 0, total = 0, loading = false, done = false, items = new Map(), seq = 0;
@@ -41,7 +41,7 @@ function toHash() {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(S)) {
     if (Array.isArray(v)) v.forEach(x => p.append(k, x));
-    else if (v && !(k === "kind" && v === "movie") && !(k === "view" && v === "grid")) p.set(k, v);
+    else if (v && !(k === "kind" && v === "movie") && !(k === "view" && v === "grid") && !(k === "tab" && v === "titles")) p.set(k, v);
   }
   const h = p.toString();
   if (location.hash.slice(1) !== h) history.replaceState(null, "", h ? "#" + h : location.pathname);
@@ -109,6 +109,7 @@ function rowHTML(it) {
 }
 
 async function load(reset) {
+  if (S.tab !== "titles") return loadGroups(reset);
   if (reset) {
     page = 0; done = false; items.clear(); grid.scrollTop = 0;
     grid.className = "grid" + (S.view === "list" ? " list" : "");
@@ -138,10 +139,154 @@ async function load(reset) {
 }
 new IntersectionObserver(e => { if (e[0].isIntersecting) load(false); }, { rootMargin: "800px" }).observe(more);
 
+// ------------------------------------------------------------------ sets + TV
+let gpage = 0, gtotal = 0;
+const pct = (a, b) => Math.max(0, Math.min(100, Math.round(100 * a / b)));
+function setCardHTML(x) {
+  const total = x.total ? `${x.owned} of ${x.total}` : `${x.owned} ${x.owned === 1 ? "film" : "films"}`;
+  return `<div class="card stack" data-set="${x.id}" tabindex="0">
+    <div class="poster"><div class="ph">${initials(x.name)}</div>
+      ${x.poster_jf_id ? `<img loading="lazy" alt="" src="/img/${x.poster_jf_id}?w=300" onerror="this.remove()">` : ""}
+      <span class="srcb">${x.source === "folder" ? "MY FOLDER" : "TMDB"}</span></div>
+    <div class="t">${esc(x.name)}</div>
+    <div class="s">${esc(total)}${x.online < x.owned ? ` · ${x.owned - x.online} on drives that are off` : ""}</div>
+    ${x.total ? `<div class="progress${x.owned >= x.total ? " full" : ""}"><i style="width:${pct(x.owned, x.total)}%"></i></div>` : ""}
+  </div>`;
+}
+function showCardHTML(x) {
+  const warn = [x.gaps ? `${x.gaps} missing` : "", x.dupes ? `${x.dupes} with 2+ copies` : ""].filter(Boolean).join(" · ");
+  return `<div class="card stack" data-show="${x.id}" tabindex="0">
+    <div class="poster"><div class="ph">${initials(x.name)}</div>
+      ${x.poster_jf_id ? `<img loading="lazy" alt="" src="/img/${x.poster_jf_id}?w=300" onerror="this.remove()">` : ""}</div>
+    <div class="t">${esc(x.name)}${x.year ? ` (${x.year})` : ""}</div>
+    <div class="s">${x.seasons} ${x.seasons === 1 ? "season" : "seasons"} · ${x.episodes} episodes</div>
+    ${warn ? `<div class="warnline">${esc(warn)}</div>` : ""}
+  </div>`;
+}
+async function loadGroups(reset) {
+  if (reset) { gpage = 0; done = false; grid.className = "grid"; grid.innerHTML = ""; window.scrollTo({ top: 0 }); }
+  if (loading || done) return;
+  loading = true;
+  const my = ++seq;
+  const p = new URLSearchParams({ page: gpage, size: 60 });
+  if (S.q) p.set("q", S.q);
+  let url;
+  if (S.tab === "sets") {
+    if (S.set_source) p.set("source", S.set_source);
+    if (S.set_incomplete) p.set("incomplete", "1");
+    if (S.set_sort) p.set("sort", S.set_sort);
+    p.set("min", "2");
+    url = "/api/sets?" + p;
+  } else {
+    if (S.tv_flag) p.set(S.tv_flag, "1");
+    if (S.tv_sort) p.set("sort", S.tv_sort);
+    url = "/api/shows?" + p;
+  }
+  try {
+    const r = await api(url);
+    if (my !== seq) return;
+    gtotal = r.total;
+    grid.insertAdjacentHTML("beforeend", r.items.map(S.tab === "sets" ? setCardHTML : showCardHTML).join(""));
+    gpage++;
+    done = gpage * 60 >= gtotal;
+    const noun = S.tab === "sets" ? (gtotal === 1 ? "set" : "sets") : (gtotal === 1 ? "show" : "shows");
+    $("#count").innerHTML = `<b>${gtotal.toLocaleString()}</b> ${noun}`;
+    if (!gtotal) grid.innerHTML = `<div class="empty">${S.tab === "sets" && S.set_incomplete && !server.tmdb
+      ? "Knowing which films a set is missing needs a TMDB API key (see the green dot menu)." : "Nothing matches."}</div>`;
+  } catch (e) { more.textContent = "Couldn't load: " + e.message; }
+  finally { if (my === seq) loading = false; }
+}
+function renderTabTools() {
+  const t = $("#tabtools");
+  if (S.tab === "sets") {
+    t.innerHTML = `
+      <button class="chip ${S.set_source === "folder" ? "on" : ""}" data-x="set_source" data-v="folder">My folders</button>
+      <button class="chip ${S.set_source === "tmdb" ? "on" : ""}" data-x="set_source" data-v="tmdb">TMDB collections</button>
+      <button class="chip warn ${S.set_incomplete ? "on" : ""}" data-x="set_incomplete" data-v="1">Incomplete</button>
+      <select id="setSort"><option value="">Most films</option><option value="name">A–Z</option><option value="missing">Most missing</option></select>`;
+    $("#setSort").value = S.set_sort;
+    $("#setSort").onchange = e => { S.set_sort = e.target.value; refresh(true); };
+  } else if (S.tab === "tv") {
+    t.innerHTML = `
+      <button class="chip warn ${S.tv_flag === "gaps" ? "on" : ""}" data-x="tv_flag" data-v="gaps">Missing episodes</button>
+      <button class="chip warn ${S.tv_flag === "dupes" ? "on" : ""}" data-x="tv_flag" data-v="dupes">Duplicate episodes</button>
+      <select id="tvSort"><option value="">Most episodes</option><option value="name">A–Z</option><option value="gaps">Most missing</option><option value="dupes">Most duplicates</option></select>`;
+    $("#tvSort").value = S.tv_sort;
+    $("#tvSort").onchange = e => { S.tv_sort = e.target.value; refresh(true); };
+  } else { t.innerHTML = ""; return; }
+  $$("[data-x]", t).forEach(b => b.onclick = () => { S[b.dataset.x] = S[b.dataset.x] === b.dataset.v ? "" : b.dataset.v; refresh(true); });
+}
+
+function openDrawer(html) {
+  closeMenu();
+  detail.classList.add("open"); $("#scrim").classList.add("open"); detail.setAttribute("aria-hidden", "false");
+  $("#detailBody").innerHTML = html;
+}
+async function openSet(id) {
+  openDrawer('<div class="empty">Loading…</div>');
+  let d; try { d = await api("/api/set/" + id); } catch (e) { return openDrawer(`<div class="empty">${esc(e.message)}</div>`); }
+  const head = d.total ? `${d.owned} of ${d.total} films` : `${d.owned} ${d.owned === 1 ? "film" : "films"}`;
+  const tmdbNote = d.source === "tmdb" && !d.total
+    ? `<div class="num" style="margin-top:8px">${server.tmdb ? "Not looked up on TMDB yet." : "Add a TMDB API key to see which films this set is missing."}</div>` : "";
+  openDrawer(`
+    <div class="hero">
+      <div class="poster"><div class="ph">${initials(d.name)}</div>${d.poster_jf_id ? `<img alt="" src="/img/${d.poster_jf_id}?w=400" onerror="this.remove()">` : ""}</div>
+      <div><div class="badges" style="position:static;margin-bottom:6px"><span class="b">${d.source === "folder" ? "MY FOLDER" : "TMDB COLLECTION"}</span></div>
+        <h2>${esc(d.name)}</h2><div class="meta"><span>${esc(head)}</span>${d.online < d.owned ? `<span>${d.owned - d.online} on drives that are off</span>` : ""}</div>
+        ${d.total ? `<div class="progress${d.owned >= d.total ? " full" : ""}" style="max-width:220px"><i style="width:${pct(d.owned, d.total)}%"></i></div>` : ""}
+        ${tmdbNote}
+      </div>
+    </div>
+    ${d.overview ? `<div class="dsec"><div class="overview">${esc(d.overview)}</div></div>` : ""}
+    <div class="dsec"><h4>${d.source === "folder" ? "In your folder order" : "In release order"}</h4><div class="members">
+      ${d.members.map(m => `<div class="mrow" data-open="${m.jf_id}">
+        <img loading="lazy" alt="" src="/img/${m.jf_id}?w=80" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mini'}))">
+        <div><div class="mt">${esc(m.name)}</div><div class="ms">${esc([m.year, RES_LABEL[m.resolution] || m.resolution, m.p_edition, m.is_3d ? "3D" : ""].filter(Boolean).join(" · "))}</div></div>
+        <div class="st ${m.status}">${m.status === "online" ? "On " + esc(m.drive) : m.status === "offline" ? "Off " + esc(m.drive) : "Gone"}</div>
+      </div>`).join("")}
+      ${d.missing.map(m => `<div class="mrow missing">
+        ${m.poster ? `<img loading="lazy" alt="" src="https://image.tmdb.org/t/p/w92${esc(m.poster)}" onerror="this.remove()">` : '<div class="mini"></div>'}
+        <div><div class="mt">${esc(m.title)}</div><div class="ms">${esc(m.year || "")}</div></div>
+        <a class="link" href="https://www.themoviedb.org/movie/${esc(m.tmdb_id)}" target="_blank" rel="noopener">TMDB</a>
+      </div>`).join("")}
+    </div></div>`);
+  $$("[data-open]", $("#detailBody")).forEach(b => b.onclick = () => openDetail(b.dataset.open));
+}
+async function openShow(id) {
+  openDrawer('<div class="empty">Loading…</div>');
+  let d; try { d = await api("/api/show/" + id); } catch (e) { return openDrawer(`<div class="empty">${esc(e.message)}</div>`); }
+  const seasonHTML = s => {
+    const owned = s.episodes.filter(e => e.files.length).length;
+    const gaps = s.episodes.length - owned;
+    return `<div class="season"><h5>${s.season === 0 ? "Specials" : "Season " + s.season}<span>${owned} episodes${gaps ? ` · ${gaps} missing` : ""}</span></h5>
+      <div class="eps">${s.episodes.map(e => {
+        if (!e.files.length) return `<span class="ep gap" title="Missing">${e.n}</span>`;
+        const f = e.files[0], off = e.files.every(x => x.status !== "online");
+        const tip = e.files.map(x => x.path).join("\n");
+        return `<button class="ep${e.files.length > 1 ? " dupe" : ""}${off ? " off" : ""}" data-open="${f.jf_id}" title="${esc(tip)}">${e.n}${e.files.length > 1 ? "×" + e.files.length : ""}</button>`;
+      }).join("")}</div>
+      ${s.unnumbered.length ? `<div class="num" style="margin-top:6px">${s.unnumbered.length} files without an episode number</div>` : ""}</div>`;
+  };
+  openDrawer(`
+    <div class="hero">
+      <div class="poster"><div class="ph">${initials(d.name)}</div>${d.poster_jf_id ? `<img alt="" src="/img/${d.poster_jf_id}?w=400" onerror="this.remove()">` : ""}</div>
+      <div><h2>${esc(d.name)}${d.year ? ` (${d.year})` : ""}</h2>
+        <div class="meta"><span>${d.seasons} ${d.seasons === 1 ? "season" : "seasons"}</span><span>${d.episodes} episodes</span><span>${d.files} files</span></div>
+        ${d.gaps || d.dupes ? `<div class="warnline" style="margin-top:6px">${esc([d.gaps ? d.gaps + " missing inside the seasons you have" : "", d.dupes ? d.dupes + " episodes with more than one copy" : ""].filter(Boolean).join(" · "))}</div>` : ""}
+        <div class="num" style="margin-top:8px;word-break:break-all">${esc(d.folder)}</div>
+      </div>
+    </div>
+    <div class="dsec"><div class="legend"><span><span class="ep">5</span> have it</span><span><span class="ep gap">5</span> missing</span><span><span class="ep dupe">5×2</span> 2 copies</span><span><span class="ep off">5</span> drive off</span></div>
+      ${d.season_list.map(seasonHTML).join("")}
+      <div class="num">Missing means a gap inside the seasons you have; later episodes or whole seasons you don't have aren't counted.</div>
+    </div>`);
+  $$("[data-open]", $("#detailBody")).forEach(b => b.onclick = () => openDetail(b.dataset.open));
+}
+
 let refreshTimer;
 function refresh(now) {
   clearTimeout(refreshTimer);
-  const go = () => { seq++; loading = false; toHash(); renderFilters(); load(true); loadGenres(); };
+  const go = () => { seq++; loading = false; toHash(); renderFilters(); load(true); if (S.tab === "titles") loadGenres(); };
   now ? go() : (refreshTimer = setTimeout(go, 220));
 }
 
@@ -149,6 +294,9 @@ function refresh(now) {
 function toggle(arr, v) { const i = arr.indexOf(v); i >= 0 ? arr.splice(i, 1) : arr.push(v); }
 
 function renderFilters() {
+  document.body.className = "tab-" + S.tab;
+  $$("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
+  renderTabTools();
   $("#q").value !== S.q && ($("#q").value = S.q);
   $("#sort").value = S.sort;
   $("#yearFrom").value = S.year_from; $("#yearTo").value = S.year_to;
@@ -166,6 +314,7 @@ function renderFilters() {
   const tags = [];
   const add = (label, rm, cls = "") => tags.push({ label, rm, cls });
   if (S.q) add(`“${S.q}”`, () => S.q = "");
+  if (S.tab !== "titles") { const box = $("#active"); box.innerHTML = tags.map((t, i) => `<span class="tag">${esc(t.label)}<button data-i="${i}" aria-label="Remove">×</button></span>`).join(""); $$("button", box).forEach(b => b.onclick = () => { tags[+b.dataset.i].rm(); refresh(true); }); return; }
   if (S.year_from || S.year_to) add(`${S.year_from || "…"}–${S.year_to || "…"}`, () => { S.year_from = S.year_to = ""; });
   S.person.forEach(p => add(p.includes(":") ? `${p.split(":")[1]} (${p.split(":")[0].toLowerCase()})` : p, () => toggle(S.person, p)));
   S.genre.forEach(g => add(g, () => toggle(S.genre, g)));
@@ -251,6 +400,7 @@ function setupFilters() {
   $("#yearFrom").onchange = e => { S.year_from = e.target.value; refresh(true); };
   $("#yearTo").onchange = e => { S.year_to = e.target.value; refresh(true); };
   $$("#kindSeg button").forEach(b => b.onclick = () => { S.kind = b.dataset.kind; refresh(true); });
+  $$("#tabs button").forEach(b => b.onclick = () => { closeOverlays(); if (S.tab !== b.dataset.tab) { S.tab = b.dataset.tab; S.q = ""; refresh(true); } });
   $$("#viewSeg button").forEach(b => b.onclick = () => { S.view = b.dataset.view; refresh(true); });
   $$("#roleSeg button").forEach(b => b.onclick = () => { role = b.dataset.role; $$("#roleSeg button").forEach(x => x.classList.toggle("on", x === b)); });
   $$("[data-res]").forEach(b => b.onclick = () => { toggle(S.res, b.dataset.res); refresh(true); });
@@ -399,6 +549,8 @@ function openMenu(it, x, y) {
 }
 
 grid.addEventListener("click", e => {
+  const g = e.target.closest("[data-set],[data-show]");
+  if (g) return g.dataset.set ? openSet(g.dataset.set) : openShow(g.dataset.show);
   const el = e.target.closest("[data-id]"); if (!el) return;
   const it = items.get(el.dataset.id);
   if (e.target.closest(".more-btn")) { const r = e.target.closest(".more-btn").getBoundingClientRect(); openMenu(it, r.left, r.bottom + 4); e.stopPropagation(); return; }
@@ -408,7 +560,12 @@ grid.addEventListener("contextmenu", e => {
   const el = e.target.closest("[data-id]"); if (!el) return;
   e.preventDefault(); openMenu(items.get(el.dataset.id), e.clientX, e.clientY);
 });
-grid.addEventListener("keydown", e => { const el = e.target.closest("[data-id]"); if (el && e.key === "Enter") openDetail(el.dataset.id); });
+grid.addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  const g = e.target.closest("[data-set],[data-show]");
+  if (g) return g.dataset.set ? openSet(g.dataset.set) : openShow(g.dataset.show);
+  const el = e.target.closest("[data-id]"); if (el) openDetail(el.dataset.id);
+});
 document.addEventListener("click", e => { if (!menu.contains(e.target)) closeMenu(); if (!e.target.closest("#statusPanel,#statusBtn")) $("#statusPanel").classList.remove("open"); });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") closeOverlays();
@@ -427,7 +584,9 @@ async function loadStatus() {
   const ls = server.last_sync ? new Date(server.last_sync).toLocaleString() : "never";
   p.innerHTML = `<h3>Library</h3>
     <div class="num">${(server.counts.movie || 0).toLocaleString()} movie files · ${(server.counts.episode || 0).toLocaleString()} episode files</div>
+    <div class="num">${((server.sets || {}).tmdb || 0).toLocaleString()} TMDB sets · ${((server.sets || {}).folder || 0).toLocaleString()} folder sets · ${(server.shows || 0).toLocaleString()} TV shows</div>
     <div class="num">Last synced with Jellyfin: ${esc(ls)}</div>
+    ${server.tmdb ? "" : '<div class="num">Set completeness (\"3 of 5\") needs a free TMDB API key in config.json.</div>'}
     <div class="drives">${server.drives.map(d => `<span>${esc(d.drive)}</span><span class="num">${d.titles.toLocaleString()} titles</span><span class="st ${d.online ? "online" : "offline"}">${d.online ? "on" : "off"}</span>`).join("")}</div>
     <div class="num" style="margin-bottom:10px">${server.sync.running ? esc(server.sync.message) : server.sync.message ? esc(server.sync.message) : ""}</div>
     <div style="display:flex;gap:8px">
@@ -448,5 +607,5 @@ $("#statusBtn").onclick = e => { e.stopPropagation(); loadStatus(); $("#statusPa
 fromHash();
 setupFilters();
 loadStatus().then(() => refresh(true));
-addEventListener("hashchange", () => { fromHash(); refresh(true); });
+addEventListener("hashchange", () => { closeOverlays(); fromHash(); refresh(true); });
 })();

@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -122,6 +122,53 @@ CREATE TABLE IF NOT EXISTS custom_values (
     PRIMARY KEY (jf_id, field)
 ) WITHOUT ROWID;
 
+-- TMDB collection names, as Jellyfin's box sets know them.
+CREATE TABLE IF NOT EXISTS collection_names (
+    tmdb_collection TEXT PRIMARY KEY,
+    name     TEXT,
+    overview TEXT,
+    jf_id    TEXT
+);
+
+-- Movie sets: TMDB collections and the user's own "(Collection)" folders.
+CREATE TABLE IF NOT EXISTS sets (
+    id          INTEGER PRIMARY KEY,
+    source      TEXT NOT NULL,              -- tmdb | folder
+    key         TEXT NOT NULL,              -- TMDB collection id, or normalised folder name
+    name        TEXT NOT NULL,
+    overview    TEXT,
+    owned       INTEGER,                    -- distinct films owned
+    total       INTEGER,                    -- films in the set (TMDB), when known
+    online      INTEGER,
+    poster_jf_id TEXT,
+    parts_json  TEXT,                       -- TMDB parts: [{tmdb_id, title, year, poster}]
+    fetched_at  TEXT,
+    UNIQUE(source, key)
+);
+CREATE TABLE IF NOT EXISTS set_members (
+    set_id   INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE,
+    title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+    ord      INTEGER,
+    PRIMARY KEY (set_id, title_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_set_members_title ON set_members(title_id);
+
+-- TV shows, built from folders and file names (Jellyfin has them as movies).
+CREATE TABLE IF NOT EXISTS shows (
+    id        INTEGER PRIMARY KEY,
+    key       TEXT UNIQUE NOT NULL,
+    name      TEXT NOT NULL,
+    year      INTEGER,
+    folder    TEXT,
+    seasons   INTEGER,
+    episodes  INTEGER,                      -- distinct episodes owned
+    files     INTEGER,
+    gaps      INTEGER,                      -- missing numbers inside the seasons owned
+    dupes     INTEGER,
+    online    INTEGER,
+    poster_jf_id TEXT
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS titles_fts USING fts5(
     name, original_title, people, terms, file,
     tokenize = 'unicode61 remove_diacritics 2'
@@ -129,13 +176,25 @@ CREATE VIRTUAL TABLE IF NOT EXISTS titles_fts USING fts5(
 """
 
 
+NEW_COLUMNS = {  # added after version 1
+    "titles": [("p_episode_end", "INTEGER"), ("show_id", "INTEGER")],
+}
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
     con = sqlite3.connect(str(path), timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    for table, cols in NEW_COLUMNS.items():
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        for name, typ in cols:
+            if name not in have:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_titles_show ON titles(show_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_titles_coll ON titles(tmdb_collection)")
     con.execute("PRAGMA synchronous = NORMAL")
     con.execute("PRAGMA cache_size = -65536")
-    con.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+    con.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
     return con
 
 

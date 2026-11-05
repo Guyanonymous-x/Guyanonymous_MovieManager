@@ -88,3 +88,18 @@ def read(db_path: str | Path, metadata_dir: str | None = None, since: str | None
             summarise_streams(rec, streams.get(guid, []))
             yield rec
     con.close()
+
+
+def read_boxsets(db_path: str | Path):
+    """(tmdb_collection, name, overview, jf_id) for each box set with a TMDB id."""
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        for guid, name, overview, pids in con.execute(
+                "select guid, Name, Overview, ProviderIds from TypedBaseItems "
+                "where type = 'MediaBrowser.Controller.Entities.Movies.BoxSet'"):
+            tmdb = provider_ids(pids).get("tmdb")
+            if tmdb:
+                yield (tmdb, name, overview, _jf_id(guid))
+    finally:
+        con.close()

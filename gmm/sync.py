@@ -188,11 +188,12 @@ def post_process(con) -> None:
             reasons.extend(w for w in p.warnings if w != "no year found" or k == "movie")
         out.append((k, p.title or None, p.year, p.series, p.series_number,
                     p.order_prefix if p.order_prefix_certain else None, p.edition, p.edition_key,
-                    p.resolution, p.imdb_id, p.season, p.episode, p.episode_title, int(p.is_3d),
+                    p.resolution, p.imdb_id, p.season, p.episode, p.episode_end, p.episode_title, int(p.is_3d),
                     "; ".join(reasons) or None, tid))
     con.executemany("""UPDATE titles SET kind=?, p_title=?, p_year=?, p_series=?, p_series_number=?,
                        p_order_prefix=?, p_edition=?, p_edition_key=?, p_resolution=?, p_imdb_id=?,
-                       p_season=?, p_episode=?, p_episode_title=?, is_3d=?, review=? WHERE id=?""", out)
+                       p_season=?, p_episode=?, p_episode_end=?, p_episode_title=?, is_3d=?, review=?
+                       WHERE id=?""", out)
     con.execute("DELETE FROM titles_fts")
     con.execute("""
         INSERT INTO titles_fts(rowid, name, original_title, people, terms, file)
@@ -204,6 +205,9 @@ def post_process(con) -> None:
                t.folder || ' ' || t.file_name
         FROM titles t""")
     con.execute("INSERT INTO titles_fts(titles_fts) VALUES ('optimize')")
+    from .library import build_sets, build_shows
+    build_sets(con)
+    build_shows(con)
 
 
 def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online: bool = False,
@@ -219,12 +223,15 @@ def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online
         from .sources import jellyfin_dbcopy
         meta_dir = str(PureWindowsPath(jf.get("data_dir", "")) / "metadata") if jf.get("data_dir") else None
         records = jellyfin_dbcopy.read(from_db, meta_dir, since)
+        boxsets = lambda: jellyfin_dbcopy.read_boxsets(from_db)
         source = f"database copy {Path(from_db).name}"
     else:
         from .sources.jellyfin_api import JellyfinClient, read
         client = JellyfinClient(jf["url"], jf["api_key"])
         uid = client.main_user_id(jf.get("user"))
         records = read(client, uid, since, progress=lambda n, t: log(f"  read {n:,} of {t:,}"))
+        from .sources.jellyfin_api import read_boxsets
+        boxsets = lambda: read_boxsets(client)
         source = f"Jellyfin at {jf['url']}"
     log(f"{'Full' if is_full else 'Incremental'} sync from {source} ...")
     latest = since or ""
@@ -238,7 +245,13 @@ def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online
     if is_full:
         result.update(sy.finish_full())
     sy.refresh_drive_status()
-    log("Parsing names and building the search index ...")
+    log("Reading collection names ...")
+    try:
+        bs = list(boxsets())
+        con.executemany("INSERT OR REPLACE INTO collection_names VALUES (?, ?, ?, ?)", bs)
+    except Exception as e:      # noqa: BLE001  names are nice to have
+        log(f"  couldn't read collection names: {e}")
+    log("Parsing names, building sets, TV shows and the search index ...")
     post_process(con)
     if latest:
         catalog.set_meta(con, "last_date_saved", latest)

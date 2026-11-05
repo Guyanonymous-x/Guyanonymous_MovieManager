@@ -100,3 +100,13 @@ def read(client: JellyfinClient, user_id: str | None = None, since: str | None =
             progress(start, page.get("TotalRecordCount"))
         if not items or start >= (page.get("TotalRecordCount") or 0):
             break
+
+
+def read_boxsets(client: JellyfinClient):
+    """(tmdb_collection, name, overview, jf_id) for each box set with a TMDB id."""
+    page = client.get("/Items", Recursive="true", IncludeItemTypes="BoxSet",
+                      Fields="ProviderIds,Overview", EnableImages="false")
+    for it in page.get("Items") or []:
+        tmdb = provider_ids(it.get("ProviderIds") or {}).get("tmdb")
+        if tmdb:
+            yield (tmdb, it.get("Name"), it.get("Overview"), it["Id"])

@@ -24,7 +24,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, catalog, search
+from . import __version__, catalog, library, search
 from .config import data_dir, load_config
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -118,6 +118,53 @@ def title_detail(con, jf_id: str) -> dict | None:
     return d
 
 
+def _q(qs, k, default=""):
+    return (qs.get(k) or [default])[0]
+
+
+def list_sets(con, qs) -> dict:
+    where, args = ["1"], []
+    if _q(qs, "q"):
+        where.append("s.name LIKE ?")
+        args.append(f"%{_q(qs, 'q')}%")
+    if _q(qs, "source") in ("tmdb", "folder"):
+        where.append("s.source = ?")
+        args.append(_q(qs, "source"))
+    if _q(qs, "incomplete") == "1":
+        where.append("s.total IS NOT NULL AND s.owned < s.total")
+    if _q(qs, "min") and _q(qs, "min").isdigit():
+        where.append("s.owned >= ?")
+        args.append(int(_q(qs, "min")))
+    order = {"name": "lower(s.name)", "missing": "(COALESCE(s.total, s.owned) - s.owned) DESC, s.owned DESC",
+             "owned": "s.owned DESC, lower(s.name)"}.get(_q(qs, "sort"), "s.owned DESC, lower(s.name)")
+    page, size = int(_q(qs, "page", "0")), min(int(_q(qs, "size", "60")), 300)
+    w = " AND ".join(where)
+    total = con.execute(f"SELECT count(*) FROM sets s WHERE {w}", args).fetchone()[0]
+    rows = con.execute(f"""SELECT s.id, s.source, s.name, s.owned, s.total, s.online, s.poster_jf_id
+                           FROM sets s WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?""",
+                       args + [size, page * size]).fetchall()
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
+def list_shows(con, qs) -> dict:
+    where, args = ["1"], []
+    if _q(qs, "q"):
+        where.append("name LIKE ?")
+        args.append(f"%{_q(qs, 'q')}%")
+    if _q(qs, "gaps") == "1":
+        where.append("gaps > 0")
+    if _q(qs, "dupes") == "1":
+        where.append("dupes > 0")
+    order = {"name": "lower(name)", "gaps": "gaps DESC", "dupes": "dupes DESC"}.get(
+        _q(qs, "sort"), "episodes DESC")
+    page, size = int(_q(qs, "page", "0")), min(int(_q(qs, "size", "60")), 300)
+    w = " AND ".join(where)
+    total = con.execute(f"SELECT count(*) FROM shows WHERE {w}", args).fetchone()[0]
+    rows = con.execute(f"SELECT * FROM shows WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?",
+                       args + [size, page * size]).fetchall()
+    return {"total": total, "items": [dict(r) for r in rows]}
+
+
 def status(app: App, client_is_local: bool) -> dict:
     con = app.db()
     drives = [dict(r) for r in con.execute(
@@ -128,6 +175,9 @@ def status(app: App, client_is_local: bool) -> dict:
         "version": __version__, "local": client_is_local,
         "last_sync": catalog.get_meta(con, "last_sync"), "counts": counts, "drives": drives,
         "sync": app.sync_state, "jellyfin": bool(app.jf),
+        "tmdb": bool((app.cfg.get("tmdb") or {}).get("api_key")),
+        "sets": dict(con.execute("SELECT source, count(*) FROM sets GROUP BY source").fetchall()),
+        "shows": con.execute("SELECT count(*) FROM shows").fetchone()[0],
         "review": con.execute("SELECT count(*) FROM titles WHERE review IS NOT NULL AND in_library=1 "
                               "AND kind IN ('movie','episode')").fetchone()[0],
     }
@@ -202,6 +252,16 @@ class Handler(BaseHTTPRequestHandler):
                        WHERE tm.kind = ? AND tm.value LIKE ? GROUP BY tm.id ORDER BY n DESC LIMIT 60""",
                     (kind, f"%{q}%")).fetchall()
                 return self.send_json([dict(r) for r in rows])
+            if p == "/api/sets":
+                return self.send_json(list_sets(self.app.db(), qs))
+            if p.startswith("/api/set/"):
+                d = library.set_detail(self.app.db(), int(p.rsplit("/", 1)[-1]))
+                return self.send_json(d) if d else self.send_json({"error": "not found"}, 404)
+            if p == "/api/shows":
+                return self.send_json(list_shows(self.app.db(), qs))
+            if p.startswith("/api/show/"):
+                d = library.show_detail(self.app.db(), int(p.rsplit("/", 1)[-1]))
+                return self.send_json(d) if d else self.send_json({"error": "not found"}, 404)
             if p == "/api/status":
                 return self.send_json(status(self.app, self.is_local()))
             if p.startswith("/img/"):

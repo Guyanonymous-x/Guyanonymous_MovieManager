@@ -13,12 +13,14 @@ Jellyfin keeps doing what it does well (scanning, scraping, playing on TVs). Thi
 
 ## Status
 
-Phase 1 is working: the catalog, sync and the search screen.
+Phases 1 and 2 are working: the catalog, sync, the search screen, movie sets and TV shows.
 
 | Piece | What it does |
 | --- | --- |
 | `Movie Manager.cmd` | Double-click to start. Opens the search screen at `http://localhost:8765`. |
 | `Sync with Jellyfin.cmd` | Brings the catalog up to date (only what changed). The screen also has a Sync button. |
+| `Cache posters.cmd` | Saves a copy of every poster while drives are on, so posters still show when they're off |
+| `Update sets from TMDB.cmd` | Optional: with a TMDB API key, learns every film in each TMDB collection ("3 of 5") |
 | `gmm/sync.py` | Copies Jellyfin's library into the local catalog: titles, cast and crew, genres, studios, keywords, countries, audio and subtitle languages, picture details |
 | `gmm/server.py`, `gmm/web/` | The search screen, for browsers on the main PC and the home network (phones too) |
 | `gmm/naming.py` | Parses names like `Star Wars 01 - A New Hope (1977) Theatre Release [1080p]` |
@@ -34,6 +36,21 @@ Phase 1 is working: the catalog, sync and the search screen.
 - Click a title for details: cast and crew (click a name to see everything with them), collection, other copies, full file information.
 - Right-click (or the ⋯ button) for **Open folder in Explorer**, **Play in default player**, copy paths, IMDb and web search. Open and Play work in a browser on the main PC; other devices can copy the path.
 - **Switched-off drives:** titles stay in the catalog, marked "drive off", and are never removed.
+
+### Sets
+
+- **TMDB collections** come from Jellyfin (each film's collection id), in release order. With a free TMDB API key in `config.json`, each set shows "3 of 5" and lists the films you don't have; without one it shows how many you own.
+- **Your own folders** named `Something (Collection)` become sets in your folder order (your watch order). Leading `!`, `!!.` and `#` are ignored in the name.
+- Filter by kind, show only incomplete sets, sort by size, name or most missing.
+
+### TV
+
+Your episodes sit in a Movies library, so Jellyfin treats each one as a film. The app rebuilds the shows from folders (`Show\Season 2\...`) and file names (`S02E05`, `Season 2 Episode 5`, `2x05`, `Ep. 5`):
+
+- every season as a grid of episode numbers: owned, **missing** (a gap inside a season you have), **duplicate** copies and those on drives that are off;
+- click an episode to see its file; lists of shows with missing or duplicate episodes.
+
+Episodes after the last one you own, and whole seasons you don't have, can't be counted without a TV database; that may come later.
 
 ### Phones and other PCs
 

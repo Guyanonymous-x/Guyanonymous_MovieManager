@@ -17,6 +17,11 @@
     <svg viewBox="0 0 24 24"><path d="M3 5h18M6 12h12M10 19h4"/></svg>
   </button>
   <div class="brand"><span class="mark">G</span><span class="brand-name">Movie Manager</span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="titles" class="on">Titles</button>
+    <button data-tab="sets">Sets</button>
+    <button data-tab="tv">TV</button>
+  </nav>
   <div class="search">
     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input id="q" type="search" placeholder="Search titles, people, keywords, file names…" autocomplete="off" spellcheck="false">
@@ -158,6 +163,7 @@
     <div class="bar">
       <div class="count" id="count">Loading…</div>
       <div class="active" id="active"></div>
+      <div class="tabtools" id="tabtools"></div>
     </div>
     <div id="grid" class="grid"></div>
     <div id="more" class="more"></div>
