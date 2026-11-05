@@ -65,6 +65,15 @@ After **This is it**, the workbench offers **Rename the files too?**; it's also 
 - **History file:** each renamed folder gets `Movie Manager rename history.txt`, listing the original folder and file names first and then every rename with its date and the film it was matched to. **Use the original names** in the rename screen puts the original names back.
 - Never on a drive that's off, never overwrites, and undoes itself if Windows refuses part-way (for example if the movie is playing).
 
+### Duplicates
+
+The **Duplicates** tab lists every film you have more than one copy of: the same IMDb/TMDB ID, or (when unidentified) the same name and year in the file names. The parts of one split film count as one copy. Sorted by how much space could be freed.
+
+- **Names differ · check matches** shows groups whose file names suggest *different* films that Jellyfin matched to the same title: fix those matches rather than removing anything.
+- Click a film to compare its copies side by side: Jellyfin's match, file, folder, drive, resolution and size, codec and HDR, source (REMUX, BluRay, WEB…), bitrate, file size, length, audio channels and languages, subtitles, edition, date added, watched, flags. The best value in each row is highlighted and one copy is suggested to keep.
+- Mark each copy **Keep** or **Remove**, then **Set aside**. Nothing is deleted: set-aside copies are moved to `!Removed by Movie Manager` at the top of the same drive (instant, no extra space; the movie's own folder goes as a whole, otherwise just its files), listed in `Removed by Movie Manager.txt` there, and Jellyfin is told they're gone. **Restore** puts a copy back. Empty that folder yourself when you're sure.
+- **Not duplicates · keep all** hides a group (show it again with *Include "not duplicates"*).
+
 ### Sets
 
 - **TMDB collections** come from Jellyfin (each film's collection id), in release order. With a free TMDB API key in `config.json`, each set shows "3 of 5" and lists the films you don't have; without one it shows how many you own.

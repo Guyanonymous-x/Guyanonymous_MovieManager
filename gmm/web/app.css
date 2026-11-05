@@ -233,9 +233,9 @@ html, body { overflow-x: hidden; }
 .tabs { display: flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
 .tabs button { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: 600; }
 .tabs button.on { background: var(--surface-2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
-body.tab-sets .filters, body.tab-tv .filters, body.tab-sets #filtersBtn, body.tab-tv #filtersBtn { display: none !important; }
-body.tab-sets .shell, body.tab-tv .shell { grid-template-columns: 1fr; }
-body.tab-sets #viewSeg, body.tab-tv #viewSeg, body.tab-sets #sort, body.tab-tv #sort { display: none; }
+body.tab-sets .filters, body.tab-tv .filters, body.tab-dupes .filters, body.tab-sets #filtersBtn, body.tab-tv #filtersBtn, body.tab-dupes #filtersBtn { display: none !important; }
+body.tab-sets .shell, body.tab-tv .shell, body.tab-dupes .shell { grid-template-columns: 1fr; }
+body.tab-sets #viewSeg, body.tab-tv #viewSeg, body.tab-dupes #viewSeg, body.tab-sets #sort, body.tab-tv #sort, body.tab-dupes #sort { display: none; }
 .tabtools { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; align-items: center; }
 .tabtools select { height: 30px; font-size: 13px; }
 .progress { height: 4px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; }
@@ -372,3 +372,33 @@ body.tab-sets #viewSeg, body.tab-tv #viewSeg, body.tab-sets #sort, body.tab-tv #
 .syncbar { position: fixed; top: var(--top); left: 0; right: 0; height: 3px; z-index: 25; background: transparent; display: none; }
 .syncbar.on { display: block; }
 .syncbar i { display: block; height: 100%; background: var(--accent); transition: width .6s ease; }
+
+/* ---------- duplicates */
+.grid.dupelist { display: block; }
+.dupe { display: grid; grid-template-columns: 54px 1fr auto; gap: 14px; align-items: center; padding: 10px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.dupe:hover { background: var(--surface); }
+.dupe.ok { opacity: .6; }
+.dupe .dp { position: relative; width: 54px; aspect-ratio: 2 / 3; border-radius: 5px; overflow: hidden; background: var(--surface); }
+.dupe .dp img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.dupe .dp .ph { font-size: 9px; padding: 4px; }
+.dupe .t { font-weight: 600; } .dupe .s { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.dupe .free { text-align: right; } .dupe .free b { display: block; font-size: 15px; } .dupe .free span { color: var(--faint); font-size: 11.5px; }
+.cmpwrap { overflow-x: auto; padding: 14px 22px; }
+.cmp { border-collapse: collapse; min-width: 100%; font-size: 13px; }
+.cmp th, .cmp td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; min-width: 170px; max-width: 280px; }
+.cmp tbody th { color: var(--faint); font-weight: 500; font-size: 12px; min-width: 96px; width: 96px; position: sticky; left: 0; background: var(--surface); }
+.cmp thead th { position: sticky; top: 0; background: var(--surface); }
+.cmp .cp { width: 92px; aspect-ratio: 2 / 3; border-radius: 6px; overflow: hidden; background: var(--bg); margin-bottom: 6px; }
+.cmp .cp img { width: 100%; height: 100%; object-fit: cover; }
+.cmp .best { color: var(--ok); font-weight: 600; }
+.cmp td.remove, .cmp th.remove { background: rgba(217,83,79,.07); }
+.cmp td.remove { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(217,83,79,.5); }
+.cmp td.gone, .cmp th.gone { opacity: .45; }
+.cmp .mono { word-break: break-all; } .cmp .small { font-size: 11.5px; color: var(--faint); }
+.sugg { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: .04em; text-transform: uppercase; height: 16px; margin-bottom: 4px; }
+.seg.kr button { padding: 5px 10px; font-size: 12.5px; }
+.seg.kr button.rm { box-shadow: inset 0 -2px 0 var(--bad); color: var(--bad); }
+.gone-note { color: var(--warn); font-size: 12px; margin-bottom: 4px; }
+.cmp-foot { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 4px 22px 28px; }
+.cmp-foot .num { flex: 1 1 260px; font-size: 12.5px; }
+@media (max-width: 860px) { .dupe { grid-template-columns: 44px 1fr; } .dupe .free { grid-column: 2; text-align: left; } .dupe .free b { display: inline; margin-right: 6px; } }

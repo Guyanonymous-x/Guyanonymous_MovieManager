@@ -26,7 +26,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, catalog, frames, identify, library, rename, search
+from . import __version__, catalog, dupes, frames, identify, library, rename, search
 from .config import data_dir, load_config
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -96,6 +96,26 @@ class App:
         return self.catalog_path.parent / "changes.jsonl"
 
     _sync_con = None
+    _dupes = None            # (catalog signature, groups)
+
+    def dupe_groups(self) -> list[dict]:
+        con = self.db()
+        sig = (catalog.get_meta(con, "last_sync"), catalog.get_meta(con, "changes", "0"))
+        if not self._dupes or self._dupes[0] != sig:
+            self._dupes = (sig, dupes.find_groups(con))
+        return self._dupes[1]
+
+    def note_change(self, con=None):
+        """Something in the catalog changed that affects duplicate groups."""
+        own = con is None
+        con = con or self.writer()
+        try:
+            n = int(catalog.get_meta(con, "changes", "0")) + 1
+            catalog.set_meta(con, "changes", n)
+            con.commit()
+        finally:
+            if own:
+                con.close()
 
     def stop_sync(self) -> bool:
         if not self.sync_state.get("running"):
@@ -335,6 +355,11 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/api/show/"):
                 d = library.show_detail(self.app.db(), int(p.rsplit("/", 1)[-1]))
                 return self.send_json(d) if d else self.send_json({"error": "not found"}, 404)
+            if p == "/api/dupes":
+                return self.send_json(self.list_dupes(qs))
+            if p == "/api/dupes/compare":
+                ids = [i for i in (_q(qs, "ids").split(",")) if re.fullmatch(r"[0-9a-f]{32}", i)]
+                return self.send_json(dupes.compare(self.app.db(), ids))
             if p == "/api/status":
                 return self.send_json(status(self.app, self.is_local()))
             if p.startswith("/api/identify/"):
@@ -367,6 +392,12 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/rename/([0-9a-f]{32})$", p)
             if m:
                 return self.rename_do(m.group(1), body)
+            if p == "/api/dupes/ok":
+                return self.dupes_ok(body)
+            if p == "/api/dupes/remove":
+                return self.dupes_remove(body.get("ids") or [])
+            if p == "/api/dupes/restore":
+                return self.dupes_restore(body.get("id") or "")
             if p == "/api/review/bulk":
                 return self.review_bulk(body.get("action"), body.get("ids") or [])
             m = re.match(r"^/api/review/([0-9a-f]{32})/(dismiss|restore)$", p)
@@ -576,6 +607,132 @@ class Handler(BaseHTTPRequestHandler):
                 status = f"Renamed, but Jellyfin couldn't be told yet ({e}); the next sync will catch up."
             self.app.start_pending_worker()
         return self.send_json({"ok": True, "new_path": new_path, "status": status})
+
+    # ---------------------------------------------------------------- duplicates
+    def list_dupes(self, qs) -> dict:
+        groups = self.app.dupe_groups()
+        con = self.app.db()
+        ok = {r[0] for r in con.execute("SELECT field FROM custom_values WHERE jf_id = 'dupes' AND value = 'ok'")}
+        q = _q(qs, "q").lower()
+        kind = _q(qs, "kind")
+        out = []
+        for g in groups:
+            g = dict(g, ok=f"ok:{g['key']}" in ok)
+            if g["ok"] and _q(qs, "show_ok") != "1":
+                continue
+            if q and q not in (g["title"] or "").lower():
+                continue
+            if kind == "suspect" and not g["names_differ"]:
+                continue
+            if kind == "same" and g["names_differ"]:
+                continue
+            out.append(g)
+        order = _q(qs, "sort")
+        if order == "name":
+            out.sort(key=lambda g: (g["title"] or "").lower())
+        elif order == "count":
+            out.sort(key=lambda g: (-g["copies"], -g["free"]))
+        else:
+            out.sort(key=lambda g: -g["free"])
+        page, size = int(_q(qs, "page", "0")), min(int(_q(qs, "size", "60")), 300)
+        return {"total": len(out), "free": sum(g["free"] for g in out), "items": out[page * size:(page + 1) * size]}
+
+    def dupes_ok(self, body):
+        key = body.get("key") or ""
+        if not re.fullmatch(r"[0-9a-f]{16}", key):
+            return self.send_json({"error": "bad key"}, 400)
+        con = self.app.writer()
+        try:
+            if body.get("undo"):
+                con.execute("DELETE FROM custom_values WHERE jf_id = 'dupes' AND field = ?", (f"ok:{key}",))
+            else:
+                con.execute("INSERT OR REPLACE INTO custom_values VALUES ('dupes', ?, 'ok', datetime('now'))", (f"ok:{key}",))
+            con.commit()
+        finally:
+            con.close()
+        return self.send_json({"ok": True})
+
+    def dupes_remove(self, ids: list):
+        if not self.can_edit():
+            return self.send_json({"error": "Copies can only be set aside from the main PC."}, 403)
+        ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[0-9a-f]{32}", i)]
+        results = []
+        con = self.app.writer()
+        try:
+            for jf in ids:
+                t = con.execute("SELECT * FROM titles WHERE jf_id = ?", (jf,)).fetchone()
+                if not t:
+                    continue
+                t = dict(t)
+                cmp = dupes.compare(con, [jf])["copies"][0]
+                part_files = None
+                if cmp["parts"] > 1:
+                    base = rename.split_part(os.path.splitext(t["file_name"])[0])[0].lower()
+                    part_files = [r["file_name"] for r in con.execute(
+                        "SELECT file_name FROM titles WHERE folder = ? AND kind = 'movie'", (t["folder"],))
+                        if rename.split_part(os.path.splitext(r["file_name"])[0])[0].lower() == base]
+                try:
+                    res = dupes.set_aside(t, self.app.cfg.get("media_roots") or [], part_files)
+                except OSError as e:
+                    results.append({"jf_id": jf, "error": str(e.strerror or e)})
+                    continue
+                gone = [jf] + [r["jf_id"] for r in con.execute(
+                    "SELECT jf_id FROM titles WHERE folder = ? AND file_name IN (%s)" % ",".join("?" * len(part_files or [])),
+                    [t["folder"]] + (part_files or []))] if part_files else [jf]
+                for g in dict.fromkeys(gone):
+                    con.execute("UPDATE titles SET status = 'removed', in_library = 0 WHERE jf_id = ?", (g,))
+                con.execute("INSERT OR REPLACE INTO custom_values VALUES (?, 'removed_to', ?, datetime('now'))",
+                            (jf, dupes.dump(res["moved"])))
+                identify.log_change(self.app.changes_log, {"action": "set_aside", "jf_id": jf, "moved": res["moved"]})
+                if self.app.jf:
+                    try:
+                        self.app.jf.post("/Library/Media/Updated", {"Updates": [
+                            {"Path": m["from"], "UpdateType": "Deleted"} for m in res["moved"]]}, expect_json=False)
+                    except Exception:       # noqa: BLE001  the next Jellyfin scan will notice anyway
+                        pass
+                results.append({"jf_id": jf, "moved": res["moved"]})
+            con.commit()
+        finally:
+            con.close()
+        self.app.note_change()
+        return self.send_json({"results": results})
+
+    def dupes_restore(self, jf_id: str):
+        if not self.can_edit():
+            return self.send_json({"error": "Copies can only be restored from the main PC."}, 403)
+        con = self.app.writer()
+        try:
+            r = con.execute("SELECT value FROM custom_values WHERE jf_id = ? AND field = 'removed_to'", (jf_id,)).fetchone()
+            if not r:
+                return self.send_json({"error": "Nothing to restore."}, 409)
+            moved = json.loads(r[0])
+            try:
+                dupes.restore(moved)
+            except OSError as e:
+                return self.send_json({"error": f"Couldn't put it back: {e.strerror or e}"}, 409)
+            t = dict(con.execute("SELECT * FROM titles WHERE jf_id = ?", (jf_id,)).fetchone())
+            con.execute("UPDATE titles SET status = 'online', in_library = 1 WHERE jf_id = ?", (jf_id,))
+            con.execute("UPDATE titles SET status = 'online', in_library = 1 WHERE status = 'removed' AND folder = ?",
+                        (t["folder"],))
+            con.execute("DELETE FROM custom_values WHERE jf_id = ? AND field = 'removed_to'", (jf_id,))
+            con.commit()
+        finally:
+            con.close()
+        identify.log_change(self.app.changes_log, {"action": "restore", "jf_id": jf_id, "moved": moved})
+        if self.app.jf:
+            try:
+                self.app.jf.post("/Library/Media/Updated", {"Updates": [
+                    {"Path": m["from"], "UpdateType": "Created"} for m in moved]}, expect_json=False)
+                data = self.app.catalog_path.parent
+                items = rename.load_pending(data)
+                items.append({"old_jf_id": jf_id, "old_path": t["path"], "new_path": t["path"],
+                              "match": {"tmdb_id": t["tmdb_id"], "imdb_id": t["imdb_id"]}, "created": time.time()})
+                rename.save_pending(data, items)
+                self.app.start_pending_worker()
+            except Exception:       # noqa: BLE001
+                pass
+        self.app.note_change()
+        return self.send_json({"ok": True})
 
     def review_bulk(self, action: str, ids: list):
         if action not in ("dismiss", "restore"):

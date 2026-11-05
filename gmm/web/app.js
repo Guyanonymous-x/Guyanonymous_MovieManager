@@ -10,7 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
-const PAGE_VERSION = "0.6.5";   // keep in step with gmm/__init__.py
+const PAGE_VERSION = "0.7.0";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
@@ -25,7 +25,7 @@ const RES_LABEL = { "2160p": "4K", "1080p": "1080p", "720p": "720p", "576p": "57
 // ------------------------------------------------------------------ state
 const blank = () => ({ q: "", kind: "movie", year_from: "", year_to: "", person: [], genre: [], not_genre: [], res: [],
   flags: [], audio_lang: "", sub_lang: "", country: [], tag: [], status: [], drive: [], played: "", review_text: "",
-  sort: "", view: "grid", tab: "titles", set_source: "", set_incomplete: "", set_sort: "", tv_flag: "", tv_sort: "" });
+  sort: "", view: "grid", tab: "titles", set_source: "", set_incomplete: "", set_sort: "", tv_flag: "", tv_sort: "", dupe_kind: "", dupe_sort: "", dupe_ok: "" });
 let S = blank();
 let server = { local: false, drives: [] };
 let page = 0, total = 0, loading = false, done = false, items = new Map(), seq = 0;
@@ -168,7 +168,7 @@ function showCardHTML(x) {
   </div>`;
 }
 async function loadGroups(reset) {
-  if (reset) { gpage = 0; done = false; grid.className = "grid"; grid.innerHTML = ""; window.scrollTo({ top: 0 }); }
+  if (reset) { gpage = 0; done = false; grid.className = S.tab === "dupes" ? "grid dupelist" : "grid"; grid.innerHTML = ""; dupeGroups.clear(); window.scrollTo({ top: 0 }); }
   if (loading || done) return;
   loading = true;
   const my = ++seq;
@@ -181,6 +181,11 @@ async function loadGroups(reset) {
     if (S.set_sort) p.set("sort", S.set_sort);
     p.set("min", "2");
     url = "/api/sets?" + p;
+  } else if (S.tab === "dupes") {
+    if (S.dupe_kind) p.set("kind", S.dupe_kind);
+    if (S.dupe_sort) p.set("sort", S.dupe_sort);
+    if (S.dupe_ok) p.set("show_ok", "1");
+    url = "/api/dupes?" + p;
   } else {
     if (S.tv_flag) p.set(S.tv_flag, "1");
     if (S.tv_sort) p.set("sort", S.tv_sort);
@@ -190,11 +195,12 @@ async function loadGroups(reset) {
     const r = await api(url);
     if (my !== seq) return;
     gtotal = r.total;
-    grid.insertAdjacentHTML("beforeend", r.items.map(S.tab === "sets" ? setCardHTML : showCardHTML).join(""));
+    if (S.tab === "dupes") r.items.forEach(g => dupeGroups.set(g.key, g));
+    grid.insertAdjacentHTML("beforeend", r.items.map(S.tab === "sets" ? setCardHTML : S.tab === "dupes" ? dupeCardHTML : showCardHTML).join(""));
     gpage++;
     done = gpage * 60 >= gtotal;
-    const noun = S.tab === "sets" ? (gtotal === 1 ? "set" : "sets") : (gtotal === 1 ? "show" : "shows");
-    $("#count").innerHTML = `<b>${gtotal.toLocaleString()}</b> ${noun}`;
+    const noun = S.tab === "sets" ? (gtotal === 1 ? "set" : "sets") : S.tab === "dupes" ? (gtotal === 1 ? "film with copies" : "films with copies") : (gtotal === 1 ? "show" : "shows");
+    $("#count").innerHTML = `<b>${gtotal.toLocaleString()}</b> ${noun}` + (S.tab === "dupes" && r.free ? ` · could free <b>${fmtSize(r.free)}</b>` : "");
     if (!gtotal) grid.innerHTML = `<div class="empty">${S.tab === "sets" && S.set_incomplete && !server.tmdb
       ? "Knowing which films a set is missing needs a TMDB API key (see the green dot menu)." : "Nothing matches."}</div>`;
   } catch (e) { more.textContent = "Couldn't load: " + e.message; }
@@ -217,8 +223,116 @@ function renderTabTools() {
       <select id="tvSort"><option value="">Most episodes</option><option value="name">A–Z</option><option value="gaps">Most missing</option><option value="dupes">Most duplicates</option></select>`;
     $("#tvSort").value = S.tv_sort;
     $("#tvSort").onchange = e => { S.tv_sort = e.target.value; refresh(true); };
+  } else if (S.tab === "dupes") {
+    t.innerHTML = `
+      <button class="chip ${S.dupe_kind === "same" ? "on" : ""}" data-x="dupe_kind" data-v="same" title="Copies whose file names agree">True copies</button>
+      <button class="chip warn ${S.dupe_kind === "suspect" ? "on" : ""}" data-x="dupe_kind" data-v="suspect" title="File names suggest different films: probably wrong matches">Names differ · check matches</button>
+      <button class="chip ${S.dupe_ok ? "on" : ""}" data-x="dupe_ok" data-v="1">Include “not duplicates”</button>
+      <select id="dupeSort"><option value="">Most space to free</option><option value="count">Most copies</option><option value="name">A–Z</option></select>`;
+    $("#dupeSort").value = S.dupe_sort;
+    $("#dupeSort").onchange = e => { S.dupe_sort = e.target.value; refresh(true); };
   } else { t.innerHTML = ""; renderSelBar(); return; }
   $$("[data-x]", t).forEach(b => b.onclick = () => { S[b.dataset.x] = S[b.dataset.x] === b.dataset.v ? "" : b.dataset.v; refresh(true); });
+}
+
+const dupeGroups = new Map();
+function dupeCardHTML(g) {
+  const warn = [g.names_differ ? "File names differ: probably wrong matches, not copies" : "", g.editions ? "Different editions" : ""].filter(Boolean);
+  return `<div class="dupe${g.ok ? " ok" : ""}" data-dupe="${g.key}" tabindex="0">
+    <div class="dp"><div class="ph">${initials(g.title)}</div><img loading="lazy" alt="" src="/img/${g.poster}?w=120" onerror="this.remove()"></div>
+    <div style="min-width:0">
+      <div class="t">${esc(g.title || "?")}${g.year ? ` (${g.year})` : ""}</div>
+      <div class="s">${g.copies} copies · ${esc(g.resolutions.map(r => RES_LABEL[r] || r).join(", "))} · ${fmtSize(g.size)} in all · drives ${esc(g.drives.map(d => d.replace("\\", "")).join(", "))}${g.offline ? ` · ${g.offline} on drives that are off` : ""}</div>
+      ${warn.length ? `<div class="warnline">${esc(warn.join(" · "))}</div>` : ""}
+      ${g.ok ? '<div class="num">Marked “not duplicates”</div>' : ""}
+    </div>
+    <div class="free"><b>${fmtSize(g.free)}</b><span>could be freed</span></div>
+  </div>`;
+}
+async function openDupes(key) {
+  const g = dupeGroups.get(key);
+  if (!g) return;
+  closeMenu();
+  detail.classList.add("open", "wide"); $("#scrim").classList.add("open"); detail.setAttribute("aria-hidden", "false");
+  $("#detailBody").innerHTML = '<div class="empty">Comparing…</div>';
+  let d;
+  try { d = await api("/api/dupes/compare?ids=" + g.jf_ids.join(",")); } catch (e) { $("#detailBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const choice = {};
+  d.copies.forEach(c => choice[c.jf_id] = c.removed_to ? "gone" : "keep");
+  const B = (field, c) => (d.best[field] || []).includes(c.jf_id) ? " best" : "";
+  const langs = xs => xs.map(l => LANG_NAME[l] || l).join(", ");
+  function draw() {
+    const live = d.copies.filter(c => choice[c.jf_id] !== "gone");
+    const removing = live.filter(c => choice[c.jf_id] === "remove");
+    const keeping = live.filter(c => choice[c.jf_id] === "keep");
+    const row = (label, fn) => `<tr><th>${label}</th>${d.copies.map(c => `<td class="${choice[c.jf_id]}">${fn(c)}</td>`).join("")}</tr>`;
+    $("#detailBody").innerHTML = `
+      <div class="wb-head"><h2>${esc(g.title || "")}${g.year ? ` (${g.year})` : ""}</h2><span class="num">${d.copies.length} copies · best value in each row is highlighted</span></div>
+      ${g.names_differ ? `<div class="alert" style="margin:12px 22px 0">The file names suggest these may be <b>different films</b> that Jellyfin matched to the same title. Use <b>Fix match</b> on the wrong ones instead of setting anything aside.</div>` : ""}
+      <div class="cmpwrap"><table class="cmp">
+        <thead><tr><th></th>${d.copies.map(c => `<th class="${choice[c.jf_id]}">
+          <div class="cp"><img loading="lazy" alt="" src="/img/${c.jf_id}?w=200" onerror="this.remove()"></div>
+          ${c.jf_id === d.suggest ? '<div class="sugg">Suggested keep</div>' : '<div class="sugg blank"></div>'}
+          ${c.removed_to ? `<div class="gone-note">Set aside</div><button class="btn" data-restore="${c.jf_id}">Restore</button>`
+            : `<div class="seg kr"><button data-kr="${c.jf_id}" data-v="keep" class="${choice[c.jf_id] === "keep" ? "on" : ""}">Keep</button><button data-kr="${c.jf_id}" data-v="remove" class="${choice[c.jf_id] === "remove" ? "on rm" : ""}">Remove</button></div>`}
+        </th>`).join("")}</tr></thead>
+        <tbody>
+          ${row("Jellyfin says", c => `${esc(c.name)}${c.year ? ` (${c.year})` : ""}${c.imdb_id ? `<br><a href="https://www.imdb.com/title/${esc(c.imdb_id)}/" target="_blank" rel="noopener">${esc(c.imdb_id)}</a>` : ""}`)}
+          ${row("File", c => `<span class="mono">${esc(c.file_name)}</span>${c.parts > 1 ? `<br><span class="num">${c.parts} parts</span>` : ""}`)}
+          ${row("Folder", c => `<span class="mono small">${esc(c.folder)}</span>`)}
+          ${row("Drive", c => `<span class="${B("status", c)}">${esc(c.drive)} ${c.status === "online" ? "on" : c.status === "removed" ? "· set aside" : "off"}</span>`)}
+          ${row("Picture", c => `<span class="${B("resolution", c)}">${esc([RES_LABEL[c.resolution] || c.resolution, c.width && c.height ? c.width + "×" + c.height : ""].filter(Boolean).join(" · ") || "—")}</span>`)}
+          ${row("Video", c => `${esc(c.video_codec || "—")}${c.hdr ? ` · <span class="best">${esc(c.hdr)}</span>` : ""}${c.is_3d ? " · 3D" : ""}`)}
+          ${row("Source", c => `<span class="${B("source", c)}">${esc(c.source || "—")}</span>`)}
+          ${row("Bitrate", c => `<span class="${B("bitrate", c)}">${c.bitrate ? c.bitrate + " Mb/s" : "—"}</span>`)}
+          ${row("Size", c => esc(fmtSize(c.size)))}
+          ${row("Length", c => `<span class="${B("runtime", c)}">${esc(fmtRun(c.runtime) || "—")}</span>`)}
+          ${row("Audio", c => `<span class="${B("audio_channels", c)}">${c.audio_channels ? c.audio_channels + " ch" : "—"}</span>${c.audio_langs.length ? " · " + esc(langs(c.audio_langs)) : ""}`)}
+          ${row("Subtitles", c => `<span class="${B("subtitles", c)}">${c.sub_langs.length ? esc(langs(c.sub_langs)) : c.has_subtitles ? "yes" : "none"}</span>`)}
+          ${row("Edition", c => esc(c.edition || "—"))}
+          ${row("Added", c => esc(c.added || "—"))}
+          ${row("Watched", c => c.played ? "yes" : "—")}
+          ${row("Flags", c => c.review ? `<span class="warnline">${esc(c.review)}</span>` : "—")}
+          ${row("", c => `<button class="link" data-fix="${c.jf_id}">Fix match</button> · <button class="link" data-det="${c.jf_id}">Details</button>`)}
+        </tbody></table></div>
+      <div class="cmp-foot">
+        <button class="btn primary" id="dpGo" ${removing.length && keeping.length && server.can_edit ? "" : "disabled"}>${removing.length ? `Set aside ${removing.length} ${removing.length === 1 ? "copy" : "copies"} (${fmtSize(removing.reduce((a, c) => a + c.size, 0))})` : "Choose copies to remove"}</button>
+        <button class="btn" id="dpOk">${g.ok ? "Show again as duplicates" : "Not duplicates · keep all"}</button>
+        <span class="num">Set-aside copies go to <b>!Removed by Movie Manager</b> on the same drive, and can be restored. Nothing is deleted.${keeping.length ? "" : " Keep at least one copy."}${server.can_edit ? "" : " Changes can only be made from the main PC."}</span>
+      </div>`;
+    const body = $("#detailBody");
+    $$("[data-kr]", body).forEach(b => b.onclick = () => { choice[b.dataset.kr] = b.dataset.v; draw(); });
+    $$("[data-fix]", body).forEach(b => b.onclick = () => openIdentify(b.dataset.fix));
+    $$("[data-det]", body).forEach(b => b.onclick = () => openDetail(b.dataset.det));
+    $$("[data-restore]", body).forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { await post("/api/dupes/restore", { id: b.dataset.restore }); toast("Restored"); openDupes(key); }
+      catch (e) { toast(e.message); b.disabled = false; }
+    });
+    $("#dpOk").onclick = async () => {
+      await post("/api/dupes/ok", { key, undo: g.ok });
+      g.ok = !g.ok; toast(g.ok ? "Marked as not duplicates" : "Shown as duplicates again");
+      closeOverlays(); refresh(true);
+    };
+    $("#dpGo").onclick = async () => {
+      const ids = removing.map(c => c.jf_id);
+      if (!confirm(`Move ${ids.length} ${ids.length === 1 ? "copy" : "copies"} to “!Removed by Movie Manager” on the same drive? You can restore ${ids.length === 1 ? "it" : "them"} later.`)) return;
+      $("#dpGo").disabled = true; $("#dpGo").textContent = "Setting aside…";
+      try {
+        const r = await post("/api/dupes/remove", { ids });
+        const bad = r.results.filter(x => x.error);
+        const ok = r.results.filter(x => !x.error).map(x => x.jf_id);
+        if (bad.length) toast(`${bad.length} couldn't be moved: ${bad[0].error}`);
+        else toast(`Set aside ${ok.length} ${ok.length === 1 ? "copy" : "copies"}`, "Undo", async () => {
+          for (const id of ok) await post("/api/dupes/restore", { id });
+          toast("Restored"); refresh(true);
+        });
+        ok.forEach(id => { const c = d.copies.find(c => c.jf_id === id); if (c) { c.removed_to = "x"; c.status = "removed"; choice[id] = "gone"; } });
+        draw();
+      } catch (e) { toast(e.message); $("#dpGo").disabled = false; }
+    };
+  }
+  draw();
 }
 
 function openDrawer(html) {
@@ -829,6 +943,8 @@ grid.addEventListener("click", e => {
     lastCk = id; syncChecks(); return;
   }
   if (e.target.closest(".ck")) return;
+  const dp = e.target.closest("[data-dupe]");
+  if (dp) return openDupes(dp.dataset.dupe);
   const g = e.target.closest("[data-set],[data-show]");
   if (g) return g.dataset.set ? openSet(g.dataset.set) : openShow(g.dataset.show);
   const el = e.target.closest("[data-id]"); if (!el) return;

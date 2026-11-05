@@ -115,6 +115,11 @@ class Syncer:
         # keep the previous last_seen when the drive is offline now
         upd = upd.replace("last_seen=excluded.last_seen", "last_seen=COALESCE(excluded.last_seen, titles.last_seen)")
         upd = upd.replace("played=excluded.played", "played=COALESCE(excluded.played, titles.played)")
+        # a copy the user set aside stays set aside, even if Jellyfin still lists it for a while
+        upd = upd.replace("status=excluded.status",
+                          "status=CASE WHEN titles.status='removed' THEN 'removed' ELSE excluded.status END")
+        upd = upd.replace("in_library=excluded.in_library",
+                          "in_library=CASE WHEN titles.status='removed' THEN 0 ELSE excluded.in_library END")
         self.con.execute(
             f"INSERT INTO titles ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
             f"ON CONFLICT(jf_id) DO UPDATE SET {upd}", [row[c] for c in cols])
@@ -133,7 +138,7 @@ class Syncer:
     def finish_full(self) -> dict:
         """After a full read: mark titles Jellyfin no longer lists. Never deletes."""
         missing = offline = 0
-        rows = self.con.execute("SELECT id, jf_id, drive FROM titles WHERE status != 'not_in_jellyfin'").fetchall()
+        rows = self.con.execute("SELECT id, jf_id, drive FROM titles WHERE status NOT IN ('not_in_jellyfin', 'removed')").fetchall()
         for tid, jf, drive in rows:
             if jf in self.seen:
                 continue
