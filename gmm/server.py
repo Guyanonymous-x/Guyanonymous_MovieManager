@@ -95,6 +95,21 @@ class App:
     def changes_log(self) -> Path:
         return self.catalog_path.parent / "changes.jsonl"
 
+    _sync_con = None
+
+    def stop_sync(self) -> bool:
+        if not self.sync_state.get("running"):
+            return False
+        self.sync_state["cancel"] = True
+        self.sync_state["message"] = "Stopping ..."
+        con = self._sync_con
+        if con is not None and self.sync_state.get("stage") in ("Building the search index", "Building sets and TV shows"):
+            try:
+                con.interrupt()                 # these steps are single long statements
+            except Exception:       # noqa: BLE001
+                pass
+        return True
+
     def writer(self) -> sqlite3.Connection:
         return catalog.connect(self.catalog_path)
 
@@ -113,14 +128,32 @@ class App:
         with self._sync_guard:                     # a double-click must not start two syncs
             if self.sync_state["running"]:
                 return False
-            self.sync_state.update(running=True, message="Starting ...", result=None)
+            now = time.time()
+            self.sync_state.update(running=True, message="Starting ...", result=None, cancel=False,
+                                   stage="Starting", done=None, total=None, started=now, stage_started=now,
+                                   stage_no=0, stages=len(sync.STAGES), stopped=False)
+
+        def on_progress(stage, done, total):
+            st = self.sync_state
+            if stage != st.get("stage"):
+                st.update(stage=stage, stage_started=time.time(),
+                          stage_no=sync.STAGES.index(stage) if stage in sync.STAGES else st.get("stage_no", 0))
+            st.update(done=done, total=total)
+
+        def on_connection(con):
+            self._sync_con = con
 
         def work():
             st = self.sync_state
             try:
                 st["result"] = sync.run(self.cfg, full=full, catalog_path=str(self.catalog_path),
-                                        log=lambda m: st.__setitem__("message", m))
-                st["message"] = "Finished"
+                                        log=lambda m: st.__setitem__("message", m), progress=on_progress,
+                                        should_stop=lambda: st.get("cancel"), on_connection=on_connection)
+                r = st["result"]
+                st["message"] = f"Finished in {int(r.get('seconds', 0) // 60)} min {int(r.get('seconds', 0) % 60)} s: {r.get('items', 0):,} new or changed"
+            except sync.SyncCancelled:
+                st["message"] = "Stopped. Everything read so far is kept; the next sync carries on from there."
+                st["stopped"] = True
             except Exception as e:      # noqa: BLE001
                 st["message"] = f"Sync failed: {e}"
                 traceback.print_exc()
@@ -326,6 +359,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/sync":
                 started = self.app.start_sync(full=bool(body.get("full")))
                 return self.send_json({"started": started})
+            if p == "/api/sync/stop":
+                return self.send_json({"stopping": self.app.stop_sync()})
             m = re.match(r"^/api/identify/([0-9a-f]{32})/(apply|undo)$", p)
             if m:
                 return self.identify_action(m.group(1), m.group(2), body)

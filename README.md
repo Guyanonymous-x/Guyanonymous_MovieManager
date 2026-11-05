@@ -19,7 +19,7 @@ Phases 1–3 are working: the catalog, sync, the search screen, movie sets, TV s
 | --- | --- |
 | `Movie Manager.cmd` | Double-click to start. Opens the search screen at `http://localhost:8765`. |
 | `Stop Movie Manager.cmd` | Stops every running copy (use it before starting a new version) |
-| `Sync with Jellyfin.cmd` | Brings the catalog up to date (only what changed). The screen also has a Sync button. |
+| `Sync with Jellyfin.cmd` | Brings the catalog up to date (only what changed). The screen also has a Sync button (green dot, top right) that shows each step, how many items are done, time elapsed and time left, with a **Stop** button; a thin bar along the top shows a sync is running. Stopping keeps everything read so far, and the next sync carries on from there. |
 | `Cache posters.cmd` | Saves a copy of every poster while drives are on, so posters still show when they're off |
 | `Update sets from TMDB.cmd` | Optional: with a TMDB API key, learns every film in each TMDB collection ("3 of 5") |
 | `gmm/sync.py` | Copies Jellyfin's library into the local catalog: titles, cast and crew, genres, studios, keywords, countries, audio and subtitle languages, picture details |

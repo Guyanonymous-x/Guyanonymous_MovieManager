@@ -82,6 +82,30 @@ class ApiSync(unittest.TestCase):
         fake.server_close()
 
 
+class ProgressAndStop(unittest.TestCase):
+    def test_progress_then_stop_keeps_what_was_read(self):
+        fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {"jellyfin": {"url": f"http://127.0.0.1:{fake.server_port}", "api_key": "K"}}
+            cat = Path(d) / "catalog.db"
+            stages = []
+            with self.assertRaises(sync.SyncCancelled):
+                sync.run(cfg, catalog_path=str(cat), log=lambda m: None,
+                         progress=lambda stage, done, total: stages.append(stage),
+                         should_stop=lambda: "Checking drives" in stages)
+            self.assertIn("Reading from Jellyfin", stages)
+            con = catalog.connect(cat)
+            self.assertEqual(con.execute("SELECT count(*) FROM titles").fetchone()[0], 2)   # kept
+            self.assertIsNone(catalog.get_meta(con, "last_date_saved"))                    # next sync redoes it
+            con.close()
+            # and a sync afterwards completes normally (the lock was released)
+            r = sync.run(cfg, catalog_path=str(cat), log=lambda m: None)
+            self.assertEqual(r["items"], 2)
+        fake.shutdown()
+        fake.server_close()
+
+
 class SyncButton(unittest.TestCase):
     def test_double_click_starts_one_sync(self):
         import time

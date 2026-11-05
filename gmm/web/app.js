@@ -10,7 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
-const PAGE_VERSION = "0.6.3";   // keep in step with gmm/__init__.py
+const PAGE_VERSION = "0.6.4";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
@@ -871,29 +871,80 @@ async function loadStatus() {
     <div class="num">Last synced with Jellyfin: ${esc(ls)}</div>
     ${server.tmdb ? "" : '<div class="num">Set completeness (\"3 of 5\") needs a free TMDB API key in config.json.</div>'}
     <div class="drives">${server.drives.map(d => `<span>${esc(d.drive)}</span><span class="num">${d.titles.toLocaleString()} titles</span><span class="st ${d.online ? "online" : "offline"}">${d.online ? "on" : "off"}</span>`).join("")}</div>
-    <div class="num" style="margin-bottom:10px">${server.sync.running ? esc(server.sync.message) : server.sync.message ? esc(server.sync.message) : ""}</div>
-    <div style="display:flex;gap:8px">
-      <button class="btn primary" id="syncBtn" ${server.sync.running || !server.jellyfin ? "disabled" : ""}>Sync with Jellyfin</button>
+    ${server.sync.running ? syncProgressHTML(server.sync) : server.sync.message ? `<div class="num sync-done">${esc(server.sync.message)}</div>` : ""}
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      ${server.sync.running
+        ? `<button class="btn" id="stopBtn" ${server.sync.cancel ? "disabled" : ""}>${server.sync.cancel ? "Stopping…" : "Stop"}</button>`
+        : `<button class="btn primary" id="syncBtn" ${!server.jellyfin ? "disabled" : ""}>Sync with Jellyfin</button>`}
       <button class="btn" id="reviewBtn">${server.review.toLocaleString()} need a look</button>
     </div>
+    ${server.sync.running ? "" : `<button class="link" id="fullSyncBtn" style="margin-top:8px;font-size:12.5px" ${!server.jellyfin ? "disabled" : ""}>Full sync (re-read everything; finds titles removed from Jellyfin)</button>`}
     ${server.jellyfin ? "" : '<div class="num" style="margin-top:8px">Add your Jellyfin API key to config.json to sync.</div>'}`;
-  const sb = $("#syncBtn");
-  if (sb) sb.onclick = async () => {
-    sb.disabled = true; sb.textContent = "Syncing…";
-    try { const r = await post("/api/sync"); toast(r.started ? "Sync started" : "A sync is already running"); }
+  const startSync = async (full, btn) => {
+    btn.disabled = true; btn.textContent = "Starting…";
+    try { const r = await post("/api/sync", { full }); toast(r.started ? "Sync started" : "A sync is already running"); }
     catch (e) { toast(e.message); }
     pollSync();
   };
+  if ($("#syncBtn")) $("#syncBtn").onclick = () => startSync(false, $("#syncBtn"));
+  if ($("#fullSyncBtn")) $("#fullSyncBtn").onclick = () => { if (confirm("A full sync re-reads all ~114,000 items from Jellyfin and can take a while. Start it?")) startSync(true, $("#fullSyncBtn")); };
+  if ($("#stopBtn")) $("#stopBtn").onclick = async () => { $("#stopBtn").disabled = true; $("#stopBtn").textContent = "Stopping…"; try { await post("/api/sync/stop"); } catch (e) { toast(e.message); } };
+  renderSyncBar();
   $("#reviewBtn").onclick = () => { S = { ...blank(), view: "list", review_text: "Jellyfin matched" }; closeOverlays(); refresh(true); };
 }
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return h ? `${h} h ${m} min` : m ? `${m} min ${String(s).padStart(2, "0")} s` : `${s} s`;
+}
+function syncFraction(st) {
+  const within = st.total ? Math.min(1, (st.done || 0) / st.total) : 0;
+  return Math.min(1, ((st.stage_no || 0) + within) / (st.stages || 8));
+}
+function syncProgressHTML(st) {
+  const now = Date.now() / 1000;
+  const elapsed = now - (st.started || now);
+  const known = st.total && st.done != null;
+  let left = "";
+  if (known && st.done > 0) {
+    const rate = st.done / Math.max(1, now - st.stage_started);
+    left = ` · this step: about ${fmtDur((st.total - st.done) / rate)} left`;
+  }
+  const pct = known ? Math.round(100 * st.done / st.total) : null;
+  return `<div class="syncbox">
+    <div class="sync-stage">Step ${(st.stage_no || 0) + 1} of ${st.stages || 8} · <b>${esc(st.stage || "Starting")}</b></div>
+    <div class="num">${known ? `${st.done.toLocaleString()} of ${st.total.toLocaleString()} (${pct}%)` : st.done ? `${st.done.toLocaleString()} so far` : "Working…"}</div>
+    <div class="progress big${known ? "" : " busy"}"><i style="width:${known ? pct : 100}%"></i></div>
+    <div class="num">Elapsed ${fmtDur(elapsed)}${left}</div>
+  </div>`;
+}
+function renderSyncBar() {
+  let bar = $("#syncBar");
+  if (!bar) { document.body.insertAdjacentHTML("beforeend", '<div id="syncBar" class="syncbar"><i></i></div>'); bar = $("#syncBar"); }
+  const st = server.sync || {};
+  bar.classList.toggle("on", !!st.running);
+  if (st.running) {
+    $("i", bar).style.width = Math.max(3, Math.round(100 * syncFraction(st))) + "%";
+    bar.title = `Syncing: ${st.stage || ""}${st.total ? ` ${(st.done || 0).toLocaleString()} of ${st.total.toLocaleString()}` : ""}`;
+  }
+}
+let polling = false;
 function pollSync() {
-  loadStatus().then(() => { if (server.sync.running) setTimeout(pollSync, 1500); else { toast(server.sync.message || "Sync finished"); refresh(true); } });
+  if (polling) return;
+  polling = true;
+  const tick = () => loadStatus().then(() => {
+    if (server.sync.running) return setTimeout(tick, 1000);
+    polling = false;
+    toast(server.sync.message || "Sync finished");
+    refresh(true);
+  });
+  tick();
 }
 $("#statusBtn").onclick = e => { e.stopPropagation(); loadStatus(); $("#statusPanel").classList.toggle("open"); };
 
 // ------------------------------------------------------------------ start
 fromHash();
 setupFilters();
-loadStatus().then(() => refresh(true));
+loadStatus().then(() => { refresh(true); if (server.sync && server.sync.running) pollSync(); });
 addEventListener("hashchange", () => { closeOverlays(); fromHash(); refresh(true); });
 })();

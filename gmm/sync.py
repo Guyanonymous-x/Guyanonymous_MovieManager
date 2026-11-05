@@ -14,6 +14,7 @@ Rules:
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import datetime as dt
 import os
 import re
@@ -155,7 +156,7 @@ class Syncer:
                 self.con.execute("UPDATE titles SET status='offline' WHERE drive=? AND status='online'", (drive,))
 
 
-def post_process(con, ids: list[int] | None = None) -> None:
+def post_process(con, ids: list[int] | None = None, progress=None, check=None) -> None:
     """Parse names, flag titles that need a look, rebuild the search index.
 
     With ``ids``, only those titles are redone (after fixing one match).
@@ -167,7 +168,13 @@ def post_process(con, ids: list[int] | None = None) -> None:
     rows = con.execute(f"""SELECT id, folder, file_name, kind, year, imdb_id, tmdb_id, runtime_min,
                                  resolution, in_library, path, jf_id FROM titles{only}""").fetchall()
     out = []
-    for (tid, folder, fname, kind, year, imdb, tmdb, runtime, res, in_lib, path, jf_id) in rows:
+    P = progress or (lambda **k: None)
+    check = check or (lambda: None)
+    P(stage="Checking names", done=0, total=len(rows))
+    for n, (tid, folder, fname, kind, year, imdb, tmdb, runtime, res, in_lib, path, jf_id) in enumerate(rows):
+        if n % 2000 == 0 and n:
+            P(stage="Checking names", done=n, total=len(rows))
+            check()
         last = PureWindowsPath(folder).name or None
         shared = per_folder[(folder or "").lower()] > 1 and not DVD_STRUCTURE_RE.match(fname or "")
         p = parse_path(last, fname, shared_folder=shared)
@@ -202,6 +209,8 @@ def post_process(con, ids: list[int] | None = None) -> None:
                        p_order_prefix=?, p_edition=?, p_edition_key=?, p_resolution=?, p_imdb_id=?,
                        p_season=?, p_episode=?, p_episode_end=?, p_episode_title=?, is_3d=?, review=?
                        WHERE id=?""", out)
+    P(stage="Building the search index", done=None, total=None)
+    check()
     if ids:
         con.execute(f"DELETE FROM titles_fts WHERE rowid IN ({','.join(str(int(i)) for i in ids)})")
     else:
@@ -218,6 +227,8 @@ def post_process(con, ids: list[int] | None = None) -> None:
     if ids:
         return
     con.execute("INSERT INTO titles_fts(titles_fts) VALUES ('optimize')")
+    check()
+    P(stage="Building sets and TV shows", done=None, total=None)
     from .library import build_sets, build_shows
     build_sets(con)
     build_shows(con)
@@ -258,22 +269,63 @@ class _OneAtATime:
         self.f.close()
 
 
+class SyncCancelled(Exception):
+    pass
+
+
+STAGES = ["Reading from Jellyfin", "Checking drives", "Collection names", "Watched status",
+          "Finishing renames", "Checking names", "Building the search index", "Building sets and TV shows"]
+
+
 def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online: bool = False,
-        catalog_path: str | None = None, log=print) -> dict:
+        catalog_path: str | None = None, log=print, progress=None, should_stop=None, on_connection=None) -> dict:
+    """Sync. ``progress(stage=, done=, total=)`` reports how far along it is;
+    ``should_stop()`` returning True stops it safely (what was read is kept,
+    and the next sync starts again from the same point)."""
     path = Path(catalog_path) if catalog_path else data_dir(cfg) / "catalog.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     with _OneAtATime(path.parent):
-        return _run(cfg, from_db, full, assume_online, path, log)
+        return _run(cfg, from_db, full, assume_online, path, log, progress, should_stop, on_connection)
 
 
-def _run(cfg: dict, from_db, full, assume_online, path: Path, log) -> dict:
+def _run(cfg: dict, from_db, full, assume_online, path: Path, log, progress=None, should_stop=None,
+         on_connection=None) -> dict:
     t0 = time.time()
+    P = progress or (lambda **k: None)
+    stop = should_stop or (lambda: False)
+
+    def check():
+        if stop():
+            raise SyncCancelled()
+
     con = catalog.connect(path)
+    if on_connection:
+        on_connection(con)
+    try:
+        return _run_inner(cfg, from_db, full, assume_online, path, log, P, check, con, t0)
+    except (SyncCancelled, sqlite3.OperationalError) as e:
+        if isinstance(e, sqlite3.OperationalError) and "interrupt" not in str(e).lower():
+            raise
+        try:
+            con.rollback()
+        except sqlite3.Error:
+            pass
+        log("Stopped. Everything read so far is kept; the next sync carries on from there.")
+        raise SyncCancelled() from None
+    finally:
+        if on_connection:
+            on_connection(None)
+        con.close()
+
+
+def _run_inner(cfg, from_db, full, assume_online, path, log, P, check, con, t0) -> dict:
     since = None if full else catalog.get_meta(con, "last_date_saved")
     is_full = since is None
     sy = Syncer(con, cfg.get("media_roots"), DriveCheck(assume_online))
     jf = cfg.get("jellyfin", {})
     uid = None
+    total = [None]
+    P(stage=STAGES[0], done=0, total=None)
     if from_db:
         from .sources import jellyfin_dbcopy
         meta_dir = str(PureWindowsPath(jf.get("data_dir", "")) / "metadata") if jf.get("data_dir") else None
@@ -282,9 +334,14 @@ def _run(cfg: dict, from_db, full, assume_online, path: Path, log) -> dict:
         source = f"database copy {Path(from_db).name}"
     else:
         from .sources.jellyfin_api import JellyfinClient, read
+
+        def page_done(n, t):
+            total[0] = t
+            log(f"  read {n:,} of {t:,}")
+            check()
         client = JellyfinClient(jf["url"], jf["api_key"])
         uid = client.main_user_id(jf.get("user"))
-        records = read(client, uid, since, progress=lambda n, t: log(f"  read {n:,} of {t:,}"))
+        records = read(client, uid, since, progress=page_done)
         from .sources.jellyfin_api import read_boxsets
         boxsets = lambda: read_boxsets(client)
         source = f"Jellyfin at {jf['url']}"
@@ -293,21 +350,34 @@ def _run(cfg: dict, from_db, full, assume_online, path: Path, log) -> dict:
     for rec in records:
         sy.add(rec)
         latest = max(latest, rec.date_saved or "")
+        if sy.count % 100 == 0:
+            P(stage=STAGES[0], done=sy.count, total=total[0])
+            check()
         if sy.count % 300 == 0:
             con.commit()                               # let other writers in between pages
         if sy.count % 5000 == 0:
             log(f"  {sy.count:,} items")
+    P(stage=STAGES[0], done=sy.count, total=total[0] or sy.count)
+    con.commit()
+    check()
     result = {"items": sy.count}
+    P(stage=STAGES[1], done=None, total=None)
     if is_full:
         result.update(sy.finish_full())
     sy.refresh_drive_status()
+    con.commit()
+    check()
+    P(stage=STAGES[2], done=None, total=None)
     log("Reading collection names ...")
     try:
         bs = list(boxsets())
         con.executemany("INSERT OR REPLACE INTO collection_names VALUES (?, ?, ?, ?)", bs)
+        con.commit()
     except Exception as e:      # noqa: BLE001  names are nice to have
         log(f"  couldn't read collection names: {e}")
+    check()
     if not from_db and uid:
+        P(stage=STAGES[3], done=None, total=None)
         try:
             from .sources.jellyfin_api import read_played
             watched = read_played(client, uid)
@@ -315,10 +385,13 @@ def _run(cfg: dict, from_db, full, assume_online, path: Path, log) -> dict:
             con.execute("DELETE FROM watched")
             con.executemany("INSERT OR IGNORE INTO watched VALUES (?)", [(i,) for i in watched])
             con.execute("UPDATE titles SET played = (jf_id IN (SELECT jf_id FROM watched))")
+            con.commit()
             log(f"  {len(watched):,} watched")
         except Exception as e:      # noqa: BLE001
             log(f"  couldn't read watched status: {e}")
+        check()
     if not from_db:
+        P(stage=STAGES[4], done=None, total=None)
         from .rename import process_pending
         try:
             n = process_pending(con, client, cfg, path.parent, log)
@@ -326,15 +399,15 @@ def _run(cfg: dict, from_db, full, assume_online, path: Path, log) -> dict:
                 log(f"Finished {n} rename(s) in Jellyfin")
         except Exception as e:      # noqa: BLE001
             log(f"  couldn't finish pending renames: {e}")
+        check()
     log("Parsing names, building sets, TV shows and the search index ...")
-    post_process(con)
+    post_process(con, progress=P, check=check)
     if latest:
         catalog.set_meta(con, "last_date_saved", latest)
     catalog.set_meta(con, "last_sync", sy.stamp)
     con.commit()
     counts = dict(con.execute("SELECT status, count(*) FROM titles GROUP BY status").fetchall())
     result.update({"status": counts, "seconds": round(time.time() - t0, 1), "catalog": str(path)})
-    con.close()
     return result
 
 
@@ -350,6 +423,9 @@ def main(argv=None) -> int:
         res = run(cfg, args.from_db, args.full, args.assume_online, args.catalog)
     except SyncBusy as e:
         print(e)
+        return 1
+    except (SyncCancelled, KeyboardInterrupt):
+        print("Stopped. Everything read so far is kept; the next sync carries on from there.")
         return 1
     print(res)
     return 0

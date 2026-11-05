@@ -361,3 +361,14 @@ body.tab-sets #viewSeg, body.tab-tv #viewSeg, body.tab-sets #sort, body.tab-tv #
 .rn-hist { font-size: 13px; color: var(--muted); margin: 8px 0; }
 .rn-hist b { color: var(--text); font-weight: 500; }
 .rn .alert { margin: 10px 0; }
+
+/* ---------- sync progress */
+.syncbox { margin: 12px 0; padding: 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+.sync-stage { margin-bottom: 4px; } .sync-stage b { font-weight: 600; }
+.progress.big { height: 8px; border-radius: 4px; margin: 8px 0; }
+.progress.busy i { width: 35% !important; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+.sync-done { margin: 10px 0; }
+.syncbar { position: fixed; top: var(--top); left: 0; right: 0; height: 3px; z-index: 25; background: transparent; display: none; }
+.syncbar.on { display: block; }
+.syncbar i { display: block; height: 100%; background: var(--accent); transition: width .6s ease; }
