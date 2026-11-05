@@ -11,7 +11,8 @@ SORTS = {
     "runtime": "t.runtime_min {dir}",
     "rating": "t.community_rating {dir}",
     "size": "t.size_bytes {dir}",
-    "path": "lower(t.path)",
+    "drive": "t.drive, COALESCE(t.sort_name, lower(t.name)), t.year",
+    "path": "lower(t.folder), lower(t.file_name)",
     "random": "random()",
 }
 DEFAULT_DIR = {"year": "DESC", "added": "DESC", "runtime": "DESC", "rating": "DESC", "size": "DESC"}

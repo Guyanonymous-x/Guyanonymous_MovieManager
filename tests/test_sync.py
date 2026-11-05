@@ -91,6 +91,24 @@ class SyncRules(unittest.TestCase):
         self.assertEqual(len(hit), 1)
 
 
+class Sorting(unittest.TestCase):
+    def test_drive_and_folder_sorts(self):
+        from gmm import search
+        with tempfile.TemporaryDirectory() as d:
+            con = catalog.connect(Path(d) / "c.db")
+            sy = Syncer(con, [], FakeDrives({"H:\\", "Q:\\"}))
+            for i, (path, name) in enumerate([(r"Q:\B\Zulu (1964)\Zulu (1964).mkv", "Zulu"),
+                                              (r"H:\Z\Alien (1979)\Alien (1979).mkv", "Alien"),
+                                              (r"H:\A\Heat (1995)\Heat (1995).mkv", "Heat")], 1):
+                sy.add(rec(i, path, name=name))
+            post_process(con)
+            con.commit()
+            names = lambda sort: [r["name"] for r in search.search(con, {"sort": sort})[1]]
+            self.assertEqual(names("drive"), ["Alien", "Heat", "Zulu"])     # H: first, A-Z inside
+            self.assertEqual(names("path"), ["Heat", "Alien", "Zulu"])      # H:\A, H:\Z, Q:\B
+            con.close()
+
+
 class Locking(unittest.TestCase):
     def test_only_one_sync_at_a_time(self):
         from gmm.sync import SyncBusy, _OneAtATime

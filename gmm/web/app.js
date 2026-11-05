@@ -10,7 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
-const PAGE_VERSION = "0.6.4";   // keep in step with gmm/__init__.py
+const PAGE_VERSION = "0.6.5";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
