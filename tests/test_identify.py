@@ -178,6 +178,15 @@ class IdentifyFlow(unittest.TestCase):
         self.assertIsNotNone(self.title()[3])
 
 
+    def test_6_bulk_dismiss_and_restore(self):
+        code, r = self.call("/api/review/bulk", {"action": "dismiss", "ids": [JF_ID, "f" * 32]})
+        self.assertEqual((code, r["count"]), (200, 1))
+        self.assertIsNone(self.title()[3])
+        code, r = self.call("/api/review/bulk", {"action": "restore", "ids": [JF_ID]})
+        self.assertEqual(r["count"], 1)
+        self.assertIsNotNone(self.title()[3])
+
+
 class NeedsBackup(unittest.TestCase):
     def test_no_backup_blocks_changes(self):
         self.assertIsNone(identify.newest_backup("/no/such/folder"))

@@ -10,7 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
-const PAGE_VERSION = "0.5.2";   // keep in step with gmm/__init__.py
+const PAGE_VERSION = "0.5.3";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
@@ -84,6 +84,7 @@ function cardHTML(it) {
     <div class="poster">
       <div class="ph">${initials(it.name)}</div>
       <img loading="lazy" decoding="async" alt="" src="/img/${it.jf_id}?w=300" onerror="this.remove()">
+      ${ckHTML(it.jf_id)}
       <div class="badges">${badges(it)}</div>
       <button class="more-btn" aria-label="Actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
       ${it.status === "offline" ? `<div class="offline-tag">Drive ${esc(it.drive)} off</div>` : it.status === "not_in_jellyfin" ? '<div class="offline-tag">Gone from Jellyfin</div>' : ""}
@@ -94,8 +95,8 @@ function cardHTML(it) {
 }
 
 function rowHTML(it) {
-  return `<div class="row${it.status !== "online" ? " offline" : ""}" data-id="${it.jf_id}" tabindex="0">
-    <img loading="lazy" alt="" src="/img/${it.jf_id}?w=80" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mini'}))">
+  return `<div class="row${it.status !== "online" ? " offline" : ""}${sel.has(it.jf_id) ? " picked" : ""}" data-id="${it.jf_id}" tabindex="0">
+    ${selMode() ? `<div>${ckHTML(it.jf_id)}</div>` : ""}<img loading="lazy" alt="" src="/img/${it.jf_id}?w=80" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mini'}))">
     <div style="min-width:0"><div class="nm">${esc(it.name)} ${badges(it).replace(/class="b/g, 'style="margin-left:4px" class="b')}</div>
       <div class="sub">${it.needs_review && it.p_title && (it.p_title.toLowerCase() !== (it.name || "").toLowerCase() || (it.p_year && it.year && it.p_year !== it.year))
         ? `<span class="fs">File says: ${esc(it.p_title)}${it.p_year ? " (" + esc(it.p_year) + ")" : ""}</span>`
@@ -113,8 +114,9 @@ async function load(reset) {
   if (S.tab !== "titles") return loadGroups(reset);
   if (reset) {
     page = 0; done = false; items.clear(); grid.scrollTop = 0;
-    grid.className = "grid" + (S.view === "list" ? " list" : "");
-    grid.innerHTML = S.view === "list" ? '<div class="row head"><div></div><div>Title</div><div>Year</div><div>Length</div><div>Picture</div><div>Drive</div><div>Size</div><div>File</div></div>' : "";
+    grid.className = "grid" + (S.view === "list" ? " list" : "") + (selMode() ? " selmode" : "");
+    sel.clear(); lastCk = null;
+    grid.innerHTML = S.view === "list" ? '<div class="row head">' + (selMode() ? "<div></div>" : "") + '<div></div><div>Title</div><div>Year</div><div>Length</div><div>Picture</div><div>Drive</div><div>Size</div><div>File</div></div>' : "";
     window.scrollTo({ top: 0 });
   }
   if (loading || done) return;
@@ -130,7 +132,8 @@ async function load(reset) {
     page++;
     done = page * 60 >= total;
     $("#count").innerHTML = `<b>${total.toLocaleString()}</b> ${total === 1 ? "title" : "titles"}`;
-    more.textContent = done ? (total ? "" : "") : "";
+    more.textContent = "";
+    renderSelBar();
     if (!total) grid.innerHTML = '<div class="empty">Nothing matches these filters.</div>';
   } catch (e) {
     more.textContent = "Couldn't load: " + e.message;
@@ -214,7 +217,7 @@ function renderTabTools() {
       <select id="tvSort"><option value="">Most episodes</option><option value="name">A–Z</option><option value="gaps">Most missing</option><option value="dupes">Most duplicates</option></select>`;
     $("#tvSort").value = S.tv_sort;
     $("#tvSort").onchange = e => { S.tv_sort = e.target.value; refresh(true); };
-  } else { t.innerHTML = ""; return; }
+  } else { t.innerHTML = ""; renderSelBar(); return; }
   $$("[data-x]", t).forEach(b => b.onclick = () => { S[b.dataset.x] = S[b.dataset.x] === b.dataset.v ? "" : b.dataset.v; refresh(true); });
 }
 
@@ -320,7 +323,9 @@ async function openIdentify(id, q) {
         ${c.overview ? `<div class="ov">${esc(c.overview)}</div>` : ""}
       </div>
       <div class="go">
-        <button class="btn ${c.current ? "" : "primary"}" data-use="${i}" ${d.can_edit && !c.current ? "" : "disabled"} title="${d.can_edit ? "" : "Changes can only be made from the main PC"}">${c.current ? "Current" : "This is it"}</button>
+        ${c.current
+          ? `<button class="btn primary" data-keep="1" title="Jellyfin already has this film; nothing in Jellyfin changes">This is it</button>`
+          : `<button class="btn primary" data-use="${i}" ${d.can_edit ? "" : "disabled"} title="${d.can_edit ? "" : "Changes can only be made from the main PC"}">This is it</button>`}
         ${c.imdb_id ? `<a class="link" href="https://www.imdb.com/title/${esc(c.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}
         ${c.tmdb_id ? `<a class="link" href="https://www.themoviedb.org/movie/${esc(c.tmdb_id)}" target="_blank" rel="noopener">TMDB</a>` : ""}
       </div>
@@ -380,6 +385,11 @@ async function openIdentify(id, q) {
       if (w === "undo") { b.textContent = "Undoing…"; const r = await post(`/api/identify/${id}/undo`); toast(`Restored: ${r.title || "previous match"}`); openIdentify(id); }
     } catch (e) { toast(e.message); b.disabled = false; }
   });
+  $$("[data-keep]", body).forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await post(`/api/review/${id}/dismiss`); toast("Kept Jellyfin's match and cleared the flag"); advance(id); }
+    catch (e) { toast(e.message); b.disabled = false; }
+  });
   $$("[data-use]", body).forEach(b => b.onclick = async () => {
     const c = d.candidates[+b.dataset.use];
     b.disabled = true; b.textContent = "Updating Jellyfin…";
@@ -407,6 +417,45 @@ function advance(id) {
     $("#count").innerHTML = `<b>${total.toLocaleString()}</b> ${total === 1 ? "title" : "titles"}`;
   }
   if (next) openIdentify(next); else closeOverlays();
+}
+
+// ------------------------------------------------------------------ bulk "these are correct"
+const sel = new Set();
+let lastCk = null;
+const selMode = () => S.tab === "titles" && !!S.review_text;
+function ckHTML(id) { return selMode() ? `<label class="ck" title="Select (Shift-click for a range)"><input type="checkbox" data-ck="${id}" ${sel.has(id) ? "checked" : ""}></label>` : ""; }
+function renderSelBar() {
+  if (!selMode()) return;
+  const t = $("#tabtools");
+  const shown = [...items.keys()];
+  const all = shown.length && shown.every(i => sel.has(i));
+  t.innerHTML = `
+    <label class="chip selall"><input type="checkbox" id="ckAll" ${all ? "checked" : ""}> Select all shown (${shown.length.toLocaleString()})</label>
+    <span class="num">${sel.size.toLocaleString()} selected</span>
+    <button class="btn primary" id="bulkOk" ${sel.size ? "" : "disabled"}>Mark selected as correct</button>
+    ${sel.size ? '<button class="link" id="bulkClear">Clear selection</button>' : ""}`;
+  $("#ckAll").onchange = e => { shown.forEach(i => e.target.checked ? sel.add(i) : sel.delete(i)); syncChecks(); };
+  if ($("#bulkClear")) $("#bulkClear").onclick = () => { sel.clear(); syncChecks(); };
+  $("#bulkOk").onclick = async () => {
+    const ids = [...sel];
+    if (ids.length > 25 && !confirm(`Mark ${ids.length.toLocaleString()} titles as correct and clear their flags?`)) return;
+    try {
+      const r = await post("/api/review/bulk", { action: "dismiss", ids });
+      ids.forEach(i => { items.delete(i); const el = grid.querySelector(`[data-id="${i}"]`); if (el) el.remove(); });
+      total = Math.max(0, total - ids.length);
+      $("#count").innerHTML = `<b>${total.toLocaleString()}</b> ${total === 1 ? "title" : "titles"}`;
+      sel.clear(); renderSelBar();
+      toast(`Marked ${r.count.toLocaleString()} as correct`, "Undo", async () => {
+        await post("/api/review/bulk", { action: "restore", ids }); toast("Flags restored"); refresh(true);
+      });
+      if (items.size < 30 && !done) load(false);
+    } catch (e) { toast(e.message); }
+  };
+}
+function syncChecks() {
+  $$("[data-ck]", grid).forEach(c => c.checked = sel.has(c.dataset.ck));
+  $$("[data-id]", grid).forEach(el => el.classList.toggle("picked", sel.has(el.dataset.id)));
+  renderSelBar();
 }
 
 let refreshTimer;
@@ -635,7 +684,13 @@ $("#closeDetail").onclick = closeOverlays;
 $("#scrim").onclick = closeOverlays;
 
 // ------------------------------------------------------------------ actions + context menu
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2600); }
+function toast(msg, actionLabel, action) {
+  const t = $("#toast");
+  t.innerHTML = esc(msg) + (actionLabel ? ` <button class="link" id="toastAct">${esc(actionLabel)}</button>` : "");
+  if (actionLabel) $("#toastAct").onclick = () => { t.classList.remove("show"); action(); };
+  t.classList.add("show"); clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove("show"), actionLabel ? 9000 : 2600);
+}
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); }
   catch { const ta = Object.assign(document.createElement("textarea"), { value: text }); document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
@@ -679,6 +734,17 @@ function openMenu(it, x, y) {
 }
 
 grid.addEventListener("click", e => {
+  const ck = e.target.closest("[data-ck]");
+  if (ck) {
+    e.stopPropagation();
+    const ids = [...items.keys()], id = ck.dataset.ck;
+    if (e.shiftKey && lastCk && ids.includes(lastCk)) {
+      const [a, b] = [ids.indexOf(lastCk), ids.indexOf(id)].sort((x, y) => x - y);
+      ids.slice(a, b + 1).forEach(i => ck.checked ? sel.add(i) : sel.delete(i));
+    } else ck.checked ? sel.add(id) : sel.delete(id);
+    lastCk = id; syncChecks(); return;
+  }
+  if (e.target.closest(".ck")) return;
   const g = e.target.closest("[data-set],[data-show]");
   if (g) return g.dataset.set ? openSet(g.dataset.set) : openShow(g.dataset.show);
   const el = e.target.closest("[data-id]"); if (!el) return;

@@ -301,6 +301,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/identify/([0-9a-f]{32})/(apply|undo)$", p)
             if m:
                 return self.identify_action(m.group(1), m.group(2), body)
+            if p == "/api/review/bulk":
+                return self.review_bulk(body.get("action"), body.get("ids") or [])
             m = re.match(r"^/api/review/([0-9a-f]{32})/(dismiss|restore)$", p)
             if m:
                 return self.review_action(m.group(1), m.group(2))
@@ -437,6 +439,38 @@ class Handler(BaseHTTPRequestHandler):
         rec = self._refresh_from_jellyfin(jf_id, (t["tmdb_id"], t["imdb_id"]))
         return self.send_json({"ok": True, "updated": bool(rec and (rec.tmdb_id, rec.imdb_id) != (t["tmdb_id"], t["imdb_id"])),
                                "title": rec.name if rec else None, "year": rec.year if rec else None})
+
+    def review_bulk(self, action: str, ids: list):
+        if action not in ("dismiss", "restore"):
+            return self.send_json({"error": "bad action"}, 400)
+        ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[0-9a-f]{32}", i)][:5000]
+        con = self.app.writer()
+        done = 0
+        try:
+            if action == "dismiss":
+                for jf_id in ids:
+                    r = con.execute("SELECT id, review FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+                    if not r or not r["review"]:
+                        continue
+                    con.execute("INSERT OR REPLACE INTO custom_values VALUES (?, 'review_ok', ?, datetime('now'))",
+                                (jf_id, r["review"]))
+                    con.execute("UPDATE titles SET review = NULL WHERE id = ?", (r["id"],))
+                    done += 1
+            else:
+                tids = []
+                for jf_id in ids:
+                    con.execute("DELETE FROM custom_values WHERE jf_id = ? AND field = 'review_ok'", (jf_id,))
+                    r = con.execute("SELECT id FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+                    if r:
+                        tids.append(r["id"])
+                if tids:
+                    from .sync import post_process
+                    post_process(con, tids)
+                done = len(tids)
+            con.commit()
+        finally:
+            con.close()
+        return self.send_json({"ok": True, "count": done})
 
     def review_action(self, jf_id: str, action: str):
         con = self.app.writer()
