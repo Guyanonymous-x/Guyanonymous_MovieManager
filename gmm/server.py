@@ -106,14 +106,17 @@ class App:
             self.local.con = con
         return con
 
+    _sync_guard = threading.Lock()
+
     def start_sync(self, full: bool = False):
-        if self.sync_state["running"]:
-            return False
         from . import sync
+        with self._sync_guard:                     # a double-click must not start two syncs
+            if self.sync_state["running"]:
+                return False
+            self.sync_state.update(running=True, message="Starting ...", result=None)
 
         def work():
             st = self.sync_state
-            st.update(running=True, message="Starting ...", result=None)
             try:
                 st["result"] = sync.run(self.cfg, full=full, catalog_path=str(self.catalog_path),
                                         log=lambda m: st.__setitem__("message", m))

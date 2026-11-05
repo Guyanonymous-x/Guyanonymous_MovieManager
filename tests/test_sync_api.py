@@ -82,5 +82,20 @@ class ApiSync(unittest.TestCase):
         fake.server_close()
 
 
+class SyncButton(unittest.TestCase):
+    def test_double_click_starts_one_sync(self):
+        import time
+        from unittest import mock
+        from gmm import server
+        with tempfile.TemporaryDirectory() as d:
+            app = server.App({}, Path(d) / "c.db")
+            started = []
+            with mock.patch("gmm.sync.run", side_effect=lambda *a, **k: (started.append(1), time.sleep(0.3), {})[2]):
+                results = [app.start_sync() for _ in range(5)]
+                time.sleep(0.6)
+            self.assertEqual(results.count(True), 1)
+            self.assertEqual(len(started), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

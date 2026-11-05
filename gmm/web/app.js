@@ -10,7 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
-const PAGE_VERSION = "0.6.2";   // keep in step with gmm/__init__.py
+const PAGE_VERSION = "0.6.3";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
@@ -878,7 +878,12 @@ async function loadStatus() {
     </div>
     ${server.jellyfin ? "" : '<div class="num" style="margin-top:8px">Add your Jellyfin API key to config.json to sync.</div>'}`;
   const sb = $("#syncBtn");
-  if (sb) sb.onclick = async () => { await post("/api/sync"); toast("Sync started"); pollSync(); };
+  if (sb) sb.onclick = async () => {
+    sb.disabled = true; sb.textContent = "Syncing…";
+    try { const r = await post("/api/sync"); toast(r.started ? "Sync started" : "A sync is already running"); }
+    catch (e) { toast(e.message); }
+    pollSync();
+  };
   $("#reviewBtn").onclick = () => { S = { ...blank(), view: "list", review_text: "Jellyfin matched" }; closeOverlays(); refresh(true); };
 }
 function pollSync() {
