@@ -15,6 +15,8 @@
 - **Search never waits on Jellyfin.** Everything is mirrored into a local SQLite database with full-text search, so queries over 40,000+ titles return instantly.
 - **Read-only until trusted.** Every write feature can be switched off; rename and identify operations are previewed and logged so they can be undone.
 - **Open formats.** SQLite for storage; ODS (not .xlsx), CSV, JSON and Kodi-style NFO for export.
+- **A switched-off drive is never a deleted movie.** Drives can be powered down for long periods. When a file can't be reached, the catalog marks the title *offline* (with the drive and when it was last seen) and keeps all its data, custom fields and history. Nothing is removed automatically; removal only ever happens when the user confirms it, and only for titles whose drive is online but whose file is gone.
+- **The app runs on the main PC.** It talks to Jellyfin over the local network (`http://localhost:8096` on the same PC).
 - **No personal data in the repository.** Paths, server addresses and keys live in `config.json`; catalog data lives in `data/`. Both are git-ignored.
 
 ## Technology
