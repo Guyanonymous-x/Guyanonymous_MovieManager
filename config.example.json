@@ -1,0 +1,28 @@
+{
+  "_comment": "Copy this file to config.json and fill in your own values. config.json is ignored by git and never uploaded.",
+
+  "jellyfin": {
+    "url": "http://localhost:8096",
+    "api_key": "PASTE-YOUR-JELLYFIN-API-KEY-HERE",
+    "data_dir": "C:\\Path\\To\\Jellyfin\\Data",
+    "start_command": "C:\\Path\\To\\Jellyfin\\jellyfin.exe"
+  },
+
+  "media_roots": [
+    "X:\\Movies",
+    "Y:\\TV"
+  ],
+
+  "backup": {
+    "destination": "C:\\Path\\To\\Backups\\Jellyfin",
+    "include_metadata_images": false,
+    "keep_last": 10
+  },
+
+  "data_dir": "data",
+
+  "naming": {
+    "movie_template": "{title} ({year}){ edition}{ [resolution]}",
+    "series_template": "{show} ({year}) S{season:02}E{episode:02}{ [resolution]}"
+  }
+}

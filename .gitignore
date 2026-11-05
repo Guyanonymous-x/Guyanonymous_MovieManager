@@ -1,0 +1,36 @@
+# --- Personal data: never committed ---
+config.json
+config.local.json
+*.local.json
+data/
+backups/
+logs/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+survey-*.csv
+survey-*.json
+.env
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# --- Local release copies (git already holds the history) ---
+!releases/
