@@ -19,6 +19,14 @@
 - **The app runs on the main PC.** It talks to Jellyfin over the local network (`http://localhost:8096` on the same PC).
 - **No personal data in the repository.** Paths, server addresses and keys live in `config.json`; catalog data lives in `data/`. Both are git-ignored.
 
+## Requirements noted so far
+
+- **Context menu on any title** (right-click, or long-press on a phone):
+  - *Open folder in Explorer* — opens the movie's folder with the file selected (`explorer /select,"<file>"`), run by the app's server on the main PC. Shown only when the browser is on the main PC itself; other devices get *Copy folder path* instead.
+  - *Play in default player* — same rule.
+  - Greyed out with "drive offline" when the title's drive is switched off.
+- Offline drives never cause titles to be removed (see Principles).
+
 ## Technology
 
 - Python 3.10+, standard library first, so it runs on any Windows PC without setup.
