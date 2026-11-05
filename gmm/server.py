@@ -49,11 +49,19 @@ class App:
             con.close()
         self.local = threading.local()
         self.sync_state = {"running": False, "message": "", "result": None}
+        self.poster_dir = catalog_path.parent / "posters"
         jf = cfg.get("jellyfin", {})
         self.jf = None
         if jf.get("api_key") and "PASTE" not in jf.get("api_key", ""):
             from .sources.jellyfin_api import JellyfinClient
             self.jf = JellyfinClient(jf.get("url", "http://localhost:8096"), jf["api_key"], timeout=15)
+
+    image_errors = 0
+
+    def note_image_error(self, e: Exception):
+        self.image_errors += 1
+        if self.image_errors in (1, 100, 1000):
+            print(f"Couldn't get a poster from Jellyfin ({self.image_errors} so far): {e}", file=sys.stderr)
 
     def db(self) -> sqlite3.Connection:
         con = getattr(self.local, "con", None)
@@ -245,15 +253,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(f.read_bytes(), ctype)
 
     def image(self, jf_id: str, width: int):
+        """Poster: from the app's own cache, else Jellyfin (then cached), else Jellyfin's file on disk.
+
+        The cache means posters keep showing while a drive is switched off.
+        """
         if not jf_id.isalnum():
             return self.send_json({"error": "bad id"}, 400)
+        size = "s" if width <= 120 else "m"
+        cached = self.app.poster_dir / jf_id[:2] / f"{jf_id}-{size}.jpg"
+        if cached.is_file():
+            return self.send_bytes(cached.read_bytes(), "image/jpeg", cache=7 * 86400)
         if self.app.jf:
             try:
                 data, ctype = self.app.jf.get_bytes(f"/Items/{jf_id}/Images/Primary",
-                                                    fillWidth=width, quality=85)
-                return self.send_bytes(data, ctype, cache=7 * 86400)
-            except Exception:       # noqa: BLE001  fall back to the file on disk
-                pass
+                                                    fillWidth=120 if size == "s" else 400, quality=82)
+                if data:
+                    try:
+                        cached.parent.mkdir(parents=True, exist_ok=True)
+                        cached.write_bytes(data)
+                    except OSError:
+                        pass
+                    return self.send_bytes(data, ctype, cache=7 * 86400)
+            except Exception as e:      # noqa: BLE001  fall back to the file on disk
+                self.app.note_image_error(e)
         row = self.app.db().execute("SELECT image_path FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
         if row and row[0] and os.path.isfile(row[0]):
             return self.send_bytes(Path(row[0]).read_bytes(), "image/jpeg", cache=7 * 86400)
@@ -274,6 +296,13 @@ def lan_address() -> str | None:
 
 def serve(cfg: dict, host: str, port: int, catalog_path: Path):
     Handler.app = App(cfg, catalog_path)
+    if Handler.app.jf:
+        try:
+            info = Handler.app.jf.get("/System/Info/Public")
+            print(f"  Jellyfin {info.get('Version')} found at {Handler.app.jf.url}")
+        except Exception as e:      # noqa: BLE001
+            print(f"  WARNING: can't reach Jellyfin at {Handler.app.jf.url} ({e}).")
+            print("  Check jellyfin.url in config.json (Jellyfin: Dashboard > Networking > HTTP port).")
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     print(f"Guyanonymous Movie Manager {__version__}")
