@@ -13,7 +13,7 @@ Jellyfin keeps doing what it does well (scanning, scraping, playing on TVs). Thi
 
 ## Status
 
-Phases 1 and 2 are working: the catalog, sync, the search screen, movie sets and TV shows.
+Phases 1–3 are working: the catalog, sync, the search screen, movie sets, TV shows and the identify workbench.
 
 | Piece | What it does |
 | --- | --- |
@@ -36,6 +36,19 @@ Phases 1 and 2 are working: the catalog, sync, the search screen, movie sets and
 - Click a title for details: cast and crew (click a name to see everything with them), collection, other copies, full file information.
 - Right-click (or the ⋯ button) for **Open folder in Explorer**, **Play in default player**, copy paths, IMDb and web search. Open and Play work in a browser on the main PC; other devices can copy the path.
 - **Switched-off drives:** titles stay in the catalog, marked "drive off", and are never removed.
+
+### Fixing wrong matches (identify workbench)
+
+Open any title and press **Fix match** (or right-click → *Fix match…*). From a *Needs a look* list, the workbench steps through the list with **Previous / Next**.
+
+- **Your file** on the left: five still frames from the video (using Jellyfin's ffmpeg), the file and folder name, what the name says (title, year, edition, IMDb ID), the real length, picture and size, what Jellyfin currently thinks it is, and why it was flagged.
+- **Candidates** on the right, best first: poster, year, length, director, cast, language, countries, collection and plot, each marked against your file (*Same year*, *matches the file's length*, or how far off). The search box takes a title and year, or an IMDb / TMDB link or ID.
+- **This is it** tells Jellyfin which film it is, using Jellyfin's own Identify, so Jellyfin downloads the right details and artwork itself. The catalog updates straight away and the next flagged title opens.
+- **Jellyfin is right · clear the flag** hides the warning for that file (it comes back only if something changes).
+- **Undo** puts the previous match back. Every change is written to `data/changes.jsonl`.
+- Safety: changes need a Jellyfin backup from the last two weeks (or your confirmation), and by default can only be made from the main PC. To allow them from other devices on your network, set `"allow_network_edits": true` under `"server"` in `config.json`.
+
+Candidates come from TMDB when a TMDB key is in `config.json`, otherwise from Jellyfin's own search.
 
 ### Sets
 

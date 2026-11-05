@@ -24,7 +24,11 @@ from . import catalog
 from .config import data_dir, load_config
 
 API = "https://api.themoviedb.org/3"
+IMG = "https://image.tmdb.org/t/p/"
 REFRESH_DAYS = 180
+
+
+TMDB_BASE = API
 
 
 def _get(path: str, key: str):

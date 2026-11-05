@@ -283,6 +283,131 @@ async function openShow(id) {
   $$("[data-open]", $("#detailBody")).forEach(b => b.onclick = () => openDetail(b.dataset.open));
 }
 
+// ------------------------------------------------------------------ identify workbench
+let wbId = null;
+function queueIds() { return S.tab === "titles" ? [...items.keys()] : []; }
+async function openIdentify(id, q) {
+  closeMenu();
+  wbId = id;
+  detail.classList.add("open", "wide"); $("#scrim").classList.add("open"); detail.setAttribute("aria-hidden", "false");
+  $("#detailBody").innerHTML = '<div class="empty">Looking up candidates…</div>';
+  let d;
+  try { d = await api(`/api/identify/${id}` + (q ? "?q=" + encodeURIComponent(q) : "")); }
+  catch (e) { $("#detailBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (wbId !== id) return;
+  const f = d.file;
+  const ids = queueIds(), pos = ids.indexOf(id);
+  const flags = f.review ? f.review.split("; ") : [];
+  const backup = d.backup ? `Last Jellyfin backup: ${esc(d.backup[0].replace("Jellyfin-backup-", ""))} (${d.backup[1] < 1 ? "today" : Math.round(d.backup[1]) + " days ago"})` : "No Jellyfin backup found";
+  const backupOld = !d.backup || d.backup[1] > 14;
+  const canAct = server.local && f.status === "online";
+  const searchQ = encodeURIComponent(`${f.p_title || f.name} ${f.p_year || ""} film`);
+  const pill = (txt, cls) => `<span class="pill ${cls || ""}">${esc(txt)}</span>`;
+  const cands = d.candidates.map((c, i) => {
+    const yd = c.year_diff;
+    const yp = yd == null ? "" : yd === 0 ? pill("Same year", "good") : Math.abs(yd) === 1 ? pill(`${yd > 0 ? "+" : ""}${yd} year`, "mid") : pill(`${yd > 0 ? "+" : ""}${yd} years`, "bad");
+    const rp = !c.runtime ? "" : c.runtime_note === "match" ? pill(`${c.runtime} min · matches the file`, "good")
+      : c.runtime_note === "close" ? pill(`${c.runtime} min · close`, "mid") : c.runtime_note === "far" ? pill(`${c.runtime} min · file is ${Math.round(f.runtime_min)}`, "bad") : pill(`${c.runtime} min`);
+    return `<div class="cand${i === 0 && !c.current ? " best" : ""}${c.current ? " cur" : ""}">
+      <div class="cp">${c.poster ? `<img loading="lazy" alt="" src="${esc(c.poster)}" onerror="this.remove()">` : ""}</div>
+      <div style="min-width:0">
+        <h4>${esc(c.title)}${c.year ? ` (${c.year})` : ""}</h4>
+        ${c.original_title ? `<div class="ot">${esc(c.original_title)}</div>` : ""}
+        <div class="pills">${c.current ? pill("Jellyfin's current match", "cur") : ""}${yp}${rp}${c.language ? pill(c.language.toUpperCase()) : ""}${(c.countries || []).slice(0, 3).map(x => pill(x)).join("")}${c.collection ? pill(c.collection) : ""}</div>
+        ${c.directors && c.directors.length ? `<div class="who"><b>Directed by</b> ${esc(c.directors.join(", "))}</div>` : ""}
+        ${c.cast && c.cast.length ? `<div class="who"><b>With</b> ${esc(c.cast.slice(0, 5).join(", "))}</div>` : ""}
+        ${c.overview ? `<div class="ov">${esc(c.overview)}</div>` : ""}
+      </div>
+      <div class="go">
+        <button class="btn ${c.current ? "" : "primary"}" data-use="${i}" ${d.can_edit && !c.current ? "" : "disabled"} title="${d.can_edit ? "" : "Changes can only be made from the main PC"}">${c.current ? "Current" : "This is it"}</button>
+        ${c.imdb_id ? `<a class="link" href="https://www.imdb.com/title/${esc(c.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}
+        ${c.tmdb_id ? `<a class="link" href="https://www.themoviedb.org/movie/${esc(c.tmdb_id)}" target="_blank" rel="noopener">TMDB</a>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+  $("#detailBody").innerHTML = `
+    <div class="wb-head">
+      <h2>Fix the match</h2>
+      <span class="num">${pos >= 0 ? `${pos + 1} of ${ids.length}${total > ids.length ? "+" : ""} in this list` : ""}</span>
+      <button class="btn" id="wbPrev" ${pos > 0 ? "" : "disabled"}>‹ Previous</button>
+      <button class="btn" id="wbNext" ${pos >= 0 && pos < ids.length - 1 ? "" : "disabled"}>Next ›</button>
+    </div>
+    <div class="wb-cols">
+      <section class="wb-file">
+        ${d.frames ? `<div class="frames">${[0, 1, 2, 3, 4].map(i => `<a href="/api/frame/${f.jf_id}/${i}" target="_blank" title="Open larger"><img loading="lazy" alt="" src="/api/frame/${f.jf_id}/${i}" onerror="this.remove()"></a>`).join("")}</div>`
+          : `<div class="wb-note">${f.status === "online" ? "Frames need Jellyfin's ffmpeg (set jellyfin.ffmpeg in config.json)." : `Drive ${esc(f.drive)} is off, so no frames from the file.`}</div>`}
+        <h3>${esc(f.file_name)}</h3>
+        <div class="mono">${esc(f.folder)}</div>
+        <dl class="kv">
+          <dt>Name says</dt><dd>${esc([f.p_title, f.p_year && "(" + f.p_year + ")", f.p_edition].filter(Boolean).join(" ") || "—")}${f.p_imdb_id ? ` · ${esc(f.p_imdb_id)}` : ""}</dd>
+          <dt>File length</dt><dd>${esc(fmtRun(f.runtime_min) || "unknown")}</dd>
+          <dt>Picture</dt><dd>${esc(RES_LABEL[f.resolution] || f.resolution || "—")}</dd>
+          <dt>Size</dt><dd>${esc(fmtSize(f.size_bytes))}</dd>
+        </dl>
+        <div class="wb-cur"><small>Jellyfin currently says</small><b>${esc(f.name)}</b>${f.year ? ` (${f.year})` : ""}
+          ${f.imdb_id ? ` · <a href="https://www.imdb.com/title/${esc(f.imdb_id)}/" target="_blank" rel="noopener">${esc(f.imdb_id)}</a>` : " · not identified"}</div>
+        ${flags.length ? `<div class="alert"><b>Why it's flagged</b><ul>${flags.map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>` : ""}
+        <div class="actions">
+          <button class="btn" data-wb="play" ${canAct ? "" : "disabled"}>Play</button>
+          <button class="btn" data-wb="open" ${canAct ? "" : "disabled"}>Open folder</button>
+          <a class="btn" href="https://www.google.com/search?q=${searchQ}" target="_blank" rel="noopener">Web search</a>
+        </div>
+        <div class="actions">
+          ${flags.length ? `<button class="btn" data-wb="dismiss">Jellyfin is right · clear the flag</button>` : ""}
+          ${d.last_change && d.can_edit ? `<button class="btn" data-wb="undo">Undo my last change (back to ${esc(d.last_change.before.title || "?")})</button>` : ""}
+        </div>
+        <div class="wb-note${backupOld ? " bad" : ""}">${backup}</div>
+      </section>
+      <section class="wb-cands">
+        <form class="wb-search" id="wbForm"><input id="wbQ" value="${esc(d.query_text)}" placeholder="Title and year, or an IMDb / TMDB link or ID"><button class="btn primary">Search</button></form>
+        <div class="wb-hint">Tip: paste an IMDb link (or tt1234567) to go straight to the right film.${d.source ? ` Results from ${esc(d.source)}.` : ""}</div>
+        ${d.error ? `<div class="alert">${esc(d.error)}</div>` : ""}
+        ${cands || (d.error ? "" : '<div class="empty">No films found. Try a shorter title, or paste an IMDb link.</div>')}
+        ${d.source === "TMDB" ? '<div class="tmdb-credit">This product uses the TMDB API but is not endorsed or certified by TMDB.</div>' : ""}
+      </section>
+    </div>`;
+  const body = $("#detailBody");
+  $("#wbForm").onsubmit = e => { e.preventDefault(); openIdentify(id, $("#wbQ").value.trim()); };
+  if ($("#wbPrev")) $("#wbPrev").onclick = () => openIdentify(ids[pos - 1]);
+  if ($("#wbNext")) $("#wbNext").onclick = () => openIdentify(ids[pos + 1]);
+  $$("[data-wb]", body).forEach(b => b.onclick = async () => {
+    const w = b.dataset.wb;
+    try {
+      if (w === "play" || w === "open") return act(w, { ...items.get(id), ...f, jf_id: id });
+      b.disabled = true;
+      if (w === "dismiss") { await post(`/api/review/${id}/dismiss`); toast("Flag cleared"); return advance(id); }
+      if (w === "undo") { b.textContent = "Undoing…"; const r = await post(`/api/identify/${id}/undo`); toast(`Restored: ${r.title || "previous match"}`); openIdentify(id); }
+    } catch (e) { toast(e.message); b.disabled = false; }
+  });
+  $$("[data-use]", body).forEach(b => b.onclick = async () => {
+    const c = d.candidates[+b.dataset.use];
+    b.disabled = true; b.textContent = "Updating Jellyfin…";
+    const send = force => post(`/api/identify/${id}/apply`, { candidate: c, force });
+    try {
+      let r;
+      try { r = await send(false); }
+      catch (e) {
+        if (e.message !== "backup") throw e;
+        if (!confirm("There's no Jellyfin backup from the last two weeks.\n\nChange the match anyway?")) { b.disabled = false; b.textContent = "This is it"; return; }
+        r = await send(true);
+      }
+      toast(r.updated ? `Fixed: ${r.title}${r.year ? " (" + r.year + ")" : ""}` : "Sent to Jellyfin; it may take a moment to update");
+      advance(id);
+    } catch (e) { toast(e.message); b.disabled = false; b.textContent = "This is it"; }
+  });
+}
+function advance(id) {
+  const ids = queueIds(), pos = ids.indexOf(id);
+  const next = pos >= 0 ? ids[pos + 1] : null;
+  if (S.review_text) {            // it no longer belongs in a "needs a look" list
+    items.delete(id);
+    const el = grid.querySelector(`[data-id="${id}"]`); if (el) el.remove();
+    total = Math.max(0, total - 1);
+    $("#count").innerHTML = `<b>${total.toLocaleString()}</b> ${total === 1 ? "title" : "titles"}`;
+  }
+  if (next) openIdentify(next); else closeOverlays();
+}
+
 let refreshTimer;
 function refresh(now) {
   clearTimeout(refreshTimer);
@@ -428,6 +553,7 @@ function setupFilters() {
 const detail = $("#detail");
 async function openDetail(id) {
   closeMenu();
+  detail.classList.remove("wide");
   detail.classList.add("open"); $("#scrim").classList.add("open"); detail.setAttribute("aria-hidden", "false");
   $("#detailBody").innerHTML = '<div class="empty">Loading…</div>';
   let d;
@@ -454,8 +580,9 @@ async function openDetail(id) {
         ${d.original_title ? `<div class="orig">${esc(d.original_title)}</div>` : ""}
         <div class="meta">${meta.map(m => `<span>${esc(m)}</span>`).join("")}</div>
         <div class="actions">
-          <button class="btn primary" data-act="open" ${canAct ? "" : `disabled title="${esc(why)}"`}>Open folder</button>
+          <button class="btn${d.review ? "" : " primary"}" data-act="open" ${canAct ? "" : `disabled title="${esc(why)}"`}>Open folder</button>
           <button class="btn" data-act="play" ${canAct ? "" : `disabled title="${esc(why)}"`}>Play</button>
+          <button class="btn${d.review ? " primary" : ""}" data-act="identify">Fix match</button>
           <button class="btn" data-act="copy">Copy path</button>
           ${d.imdb_id ? `<a class="btn" href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}
           <a class="btn" href="https://www.google.com/search?q=${searchQ}" target="_blank" rel="noopener">Web search</a>
@@ -499,7 +626,7 @@ async function openDetail(id) {
 }
 
 function closeOverlays() {
-  detail.classList.remove("open"); detail.setAttribute("aria-hidden", "true");
+  detail.classList.remove("open", "wide"); detail.setAttribute("aria-hidden", "true");
   $("#filters").classList.remove("open"); $("#scrim").classList.remove("open");
   $("#statusPanel").classList.remove("open"); closeMenu();
 }
@@ -523,6 +650,7 @@ async function act(what, it) {
     else if (what === "imdb" && it.imdb_id) window.open(`https://www.imdb.com/title/${it.imdb_id}/`, "_blank", "noopener");
     else if (what === "web") window.open(`https://www.google.com/search?q=${encodeURIComponent(`${it.p_title || it.name} ${it.p_year || it.year || ""} film`)}`, "_blank", "noopener");
     else if (what === "details") openDetail(it.jf_id);
+    else if (what === "identify") openIdentify(it.jf_id);
     else if (what === "similar" ) { S = { ...blank(), view: S.view, q: it.p_title || it.name }; refresh(true); }
   } catch (e) { toast(e.message); }
 }
@@ -533,7 +661,8 @@ function openMenu(it, x, y) {
   const off = it.status !== "online";
   const why = !server.local ? "main PC only" : off ? `drive ${it.drive} off` : "";
   menu.innerHTML = `<div class="mh">${esc(it.name)}${yearOf(it) ? ` (${esc(yearOf(it))})` : ""}</div>
-    <button data-a="details">Show details</button><hr>
+    <button data-a="details">Show details</button>
+    <button data-a="identify">Fix match…</button><hr>
     <button data-a="open" ${server.local && !off ? "" : "disabled"}>Open folder in Explorer${why ? `<small>${esc(why)}</small>` : ""}</button>
     <button data-a="play" ${server.local && !off ? "" : "disabled"}>Play in default player${why ? `<small>${esc(why)}</small>` : ""}</button>
     <button data-a="copyFolder">Copy folder path</button>

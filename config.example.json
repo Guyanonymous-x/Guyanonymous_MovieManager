@@ -5,7 +5,8 @@
     "url": "http://localhost:8096",
     "api_key": "PASTE-YOUR-JELLYFIN-API-KEY-HERE",
     "data_dir": "C:\\Path\\To\\Jellyfin\\Data",
-    "start_command": "C:\\Path\\To\\Jellyfin\\jellyfin.exe"
+    "start_command": "C:\\Path\\To\\Jellyfin\\jellyfin.exe",
+    "ffmpeg": "C:\\Path\\To\\Jellyfin\\ffmpeg.exe"
   },
 
   "media_roots": [

@@ -32,6 +32,17 @@ class JellyfinClient:
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
+    def post(self, path: str, body=None, expect_json: bool = True):
+        data = json.dumps(body if body is not None else {}).encode("utf-8")
+        req = urllib.request.Request(f"{self.url}{path}", data=data, method="POST",
+                                     headers={"X-Emby-Token": self.key, "Content-Type": "application/json",
+                                              "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=max(self.timeout, 60)) as r:
+            raw = r.read()
+        if expect_json and raw:
+            return json.loads(raw.decode("utf-8"))
+        return None
+
     def get_bytes(self, path: str, **params) -> tuple[bytes, str]:
         q = urllib.parse.urlencode(params)
         req = urllib.request.Request(f"{self.url}{path}{'?' + q if q else ''}", headers={"X-Emby-Token": self.key})
@@ -110,3 +121,9 @@ def read_boxsets(client: JellyfinClient):
         tmdb = provider_ids(it.get("ProviderIds") or {}).get("tmdb")
         if tmdb:
             yield (tmdb, it.get("Name"), it.get("Overview"), it["Id"])
+
+
+def read_one(client: JellyfinClient, jf_id: str, user_id: str | None = None) -> Record | None:
+    page = client.get("/Items", Ids=jf_id, Fields=FIELDS, userId=user_id, EnableImages="false")
+    items = page.get("Items") or []
+    return _record(items[0]) if items else None

@@ -10,6 +10,8 @@ browser running on this PC itself.
 from __future__ import annotations
 
 import argparse
+import re
+import time
 import json
 import mimetypes
 import os
@@ -24,7 +26,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, catalog, library, search
+from . import __version__, catalog, frames, identify, library, search
 from .config import data_dir, load_config
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -62,6 +64,18 @@ class App:
         self.image_errors += 1
         if self.image_errors in (1, 100, 1000):
             print(f"Couldn't get a poster from Jellyfin ({self.image_errors} so far): {e}", file=sys.stderr)
+
+    @property
+    def tmdb_key(self) -> str | None:
+        t = self.cfg.get("tmdb") or {}
+        return t.get("api_key") or t.get("read_access_token") or None
+
+    @property
+    def changes_log(self) -> Path:
+        return self.catalog_path.parent / "changes.jsonl"
+
+    def writer(self) -> sqlite3.Connection:
+        return catalog.connect(self.catalog_path)
 
     def db(self) -> sqlite3.Connection:
         con = getattr(self.local, "con", None)
@@ -175,7 +189,8 @@ def status(app: App, client_is_local: bool) -> dict:
         "version": __version__, "local": client_is_local,
         "last_sync": catalog.get_meta(con, "last_sync"), "counts": counts, "drives": drives,
         "sync": app.sync_state, "jellyfin": bool(app.jf),
-        "tmdb": bool((app.cfg.get("tmdb") or {}).get("api_key")),
+        "tmdb": bool(app.tmdb_key),
+        "can_edit": client_is_local or bool((app.cfg.get("server") or {}).get("allow_network_edits")),
         "sets": dict(con.execute("SELECT source, count(*) FROM sets GROUP BY source").fetchall()),
         "shows": con.execute("SELECT count(*) FROM shows").fetchone()[0],
         "review": con.execute("SELECT count(*) FROM titles WHERE review IS NOT NULL AND in_library=1 "
@@ -264,6 +279,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(d) if d else self.send_json({"error": "not found"}, 404)
             if p == "/api/status":
                 return self.send_json(status(self.app, self.is_local()))
+            if p.startswith("/api/identify/"):
+                return self.send_json(self.identify_info(p.rsplit("/", 1)[-1], _q(qs, "q")))
+            if p.startswith("/api/frame/"):
+                _, _, _, jf_id, idx = p.split("/")
+                return self.frame(jf_id, int(idx))
             if p.startswith("/img/"):
                 return self.image(p.rsplit("/", 1)[-1], int((qs.get("w") or ["300"])[0]))
             self.send_json({"error": "not found"}, 404)
@@ -278,6 +298,12 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/sync":
                 started = self.app.start_sync(full=bool(body.get("full")))
                 return self.send_json({"started": started})
+            m = re.match(r"^/api/identify/([0-9a-f]{32})/(apply|undo)$", p)
+            if m:
+                return self.identify_action(m.group(1), m.group(2), body)
+            m = re.match(r"^/api/review/([0-9a-f]{32})/(dismiss|restore)$", p)
+            if m:
+                return self.review_action(m.group(1), m.group(2))
             if p in ("/api/open-folder", "/api/play"):
                 if not self.is_local():
                     return self.send_json({"error": "Only available on the main PC."}, 403)
@@ -301,6 +327,147 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:      # noqa: BLE001
             traceback.print_exc()
             self.send_json({"error": str(e)}, 500)
+
+    # ---------------------------------------------------------------- identify
+    def can_edit(self) -> bool:
+        return self.is_local() or bool((self.app.cfg.get("server") or {}).get("allow_network_edits"))
+
+    def identify_info(self, jf_id: str, qtext: str) -> dict:
+        con = self.app.db()
+        t = con.execute("SELECT * FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+        if not t:
+            return {"error": "not found"}
+        t = dict(t)
+        if qtext:
+            query = identify.parse_query(qtext)
+        elif t["p_imdb_id"] and t["p_imdb_id"] != t["imdb_id"]:
+            query = {"imdb": t["p_imdb_id"]}
+        else:
+            query = {"title": t["p_title"] or t["name"], "year": t["p_year"]}
+        want_title = query.get("title") or t["p_title"] or t["name"]
+        want_year = query.get("year") or t["p_year"]
+        cands, source, error = [], None, None
+        try:
+            if self.app.tmdb_key:
+                source = "TMDB"
+                cands = identify.tmdb_candidates(self.app.tmdb_key, query)
+                if t["tmdb_id"] and all(c["tmdb_id"] != t["tmdb_id"] for c in cands):
+                    cur = identify._tmdb_details(self.app.tmdb_key, t["tmdb_id"])
+                    if cur:
+                        cands.append(cur)
+            elif self.app.jf:
+                source = "Jellyfin"
+                cands = identify.jellyfin_candidates(self.app.jf, jf_id, query)
+            else:
+                error = "Add a TMDB key or a Jellyfin API key to config.json to look up films."
+        except Exception as e:      # noqa: BLE001
+            error = f"Lookup failed: {e}"
+        for c in cands:
+            c["score"] = identify.score(c, want_title, want_year, t["runtime_min"])
+            c["runtime_note"] = identify.runtime_note(c.get("runtime"), t["runtime_min"])
+            c["year_diff"] = (c["year"] - want_year) if c.get("year") and want_year else None
+            c["current"] = bool((t["tmdb_id"] and c.get("tmdb_id") == t["tmdb_id"]) or
+                                (t["imdb_id"] and c.get("imdb_id") == t["imdb_id"]))
+        cands.sort(key=lambda c: -c["score"])
+        dest = (self.app.cfg.get("backup") or {}).get("destination")
+        return {
+            "file": {k: t[k] for k in ("jf_id", "name", "year", "imdb_id", "tmdb_id", "runtime_min", "p_title",
+                                       "p_year", "p_edition", "p_imdb_id", "resolution", "size_bytes", "path",
+                                       "folder", "file_name", "status", "review", "drive", "original_title")},
+            "query": query, "query_text": qtext or (query.get("imdb") or
+                                                    f"{query.get('title') or ''} {query.get('year') or ''}".strip()),
+            "source": source, "candidates": cands, "error": error,
+            "can_edit": self.can_edit() and bool(self.app.jf),
+            "frames": bool(frames.find_ffmpeg(self.app.cfg)) and t["status"] == "online",
+            "backup": identify.newest_backup(dest),
+            "last_change": identify.last_change(self.app.changes_log, jf_id),
+        }
+
+    def _refresh_from_jellyfin(self, jf_id: str, before_ids: tuple, tries: int = 8):
+        from .sources.jellyfin_api import read_one
+        from .sync import refresh_one
+        rec = None
+        for i in range(tries):
+            time.sleep(1.5 if i else 1.0)
+            rec = read_one(self.app.jf, jf_id)
+            if rec and (rec.tmdb_id, rec.imdb_id) != before_ids:
+                break
+        if rec:
+            con = self.app.writer()
+            try:
+                refresh_one(con, self.app.cfg, rec)
+            finally:
+                con.close()
+        return rec
+
+    def identify_action(self, jf_id: str, action: str, body: dict):
+        if not self.app.jf:
+            return self.send_json({"error": "Jellyfin isn't configured."}, 409)
+        if not self.can_edit():
+            return self.send_json({"error": "Changes can only be made from the main PC."}, 403)
+        con = self.app.db()
+        t = con.execute("SELECT name, year, tmdb_id, imdb_id, path FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+        if not t:
+            return self.send_json({"error": "not found"}, 404)
+        before = {"title": t["name"], "year": t["year"], "tmdb_id": t["tmdb_id"], "imdb_id": t["imdb_id"]}
+        if action == "apply":
+            dest = (self.app.cfg.get("backup") or {}).get("destination")
+            b = identify.newest_backup(dest)
+            max_age = float((self.app.cfg.get("backup") or {}).get("max_age_days_for_edits", 14))
+            if not body.get("force") and (not b or b[1] > max_age):
+                return self.send_json({"error": "backup", "message":
+                                       "No Jellyfin backup from the last two weeks. Run Backup-Jellyfin.ps1 first, "
+                                       "or confirm to go ahead anyway."}, 409)
+            cand = body.get("candidate") or {}
+        else:
+            last = identify.last_change(self.app.changes_log, jf_id)
+            if not last:
+                return self.send_json({"error": "Nothing to undo."}, 409)
+            cand = last["before"]
+            if not (cand.get("tmdb_id") or cand.get("imdb_id")):
+                return self.send_json({"error": "The earlier match had no IDs, so it can't be restored "
+                                                 "automatically. Use Jellyfin's Identify."}, 409)
+        try:
+            identify.apply_match(self.app.jf, jf_id, cand)
+        except Exception as e:      # noqa: BLE001
+            return self.send_json({"error": f"Jellyfin refused the change: {e}"}, 502)
+        after = {k: cand.get(k) for k in ("title", "year", "tmdb_id", "imdb_id")}
+        identify.log_change(self.app.changes_log, {"action": "apply" if action == "apply" else "undo",
+                                                   "jf_id": jf_id, "path": t["path"], "before": before, "after": after})
+        rec = self._refresh_from_jellyfin(jf_id, (t["tmdb_id"], t["imdb_id"]))
+        return self.send_json({"ok": True, "updated": bool(rec and (rec.tmdb_id, rec.imdb_id) != (t["tmdb_id"], t["imdb_id"])),
+                               "title": rec.name if rec else None, "year": rec.year if rec else None})
+
+    def review_action(self, jf_id: str, action: str):
+        con = self.app.writer()
+        try:
+            r = con.execute("SELECT id, review FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+            if not r:
+                return self.send_json({"error": "not found"}, 404)
+            if action == "dismiss":
+                con.execute("INSERT OR REPLACE INTO custom_values VALUES (?, 'review_ok', ?, datetime('now'))",
+                            (jf_id, r["review"] or ""))
+                con.execute("UPDATE titles SET review = NULL WHERE id = ?", (r["id"],))
+            else:
+                con.execute("DELETE FROM custom_values WHERE jf_id = ? AND field = 'review_ok'", (jf_id,))
+                from .sync import post_process
+                post_process(con, [r["id"]])
+            con.commit()
+        finally:
+            con.close()
+        return self.send_json({"ok": True})
+
+    def frame(self, jf_id: str, idx: int):
+        row = self.app.db().execute("SELECT path, runtime_min, status FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+        ff = frames.find_ffmpeg(self.app.cfg)
+        if not row or not ff or not os.path.isfile(row["path"]):
+            self.send_response(HTTPStatus.NO_CONTENT)
+            return self.end_headers()
+        data = frames.frame(self.app.catalog_path.parent / "frames", ff, jf_id, row["path"], row["runtime_min"], idx)
+        if not data:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            return self.end_headers()
+        self.send_bytes(data, "image/jpeg", cache=30 * 86400)
 
     # ---------------------------------------------------------------- files
     def static(self, name: str):

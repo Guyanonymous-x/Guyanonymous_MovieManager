@@ -154,14 +154,19 @@ class Syncer:
                 self.con.execute("UPDATE titles SET status='offline' WHERE drive=? AND status='online'", (drive,))
 
 
-def post_process(con) -> None:
-    """Parse names, flag titles that need a look, rebuild the search index."""
+def post_process(con, ids: list[int] | None = None) -> None:
+    """Parse names, flag titles that need a look, rebuild the search index.
+
+    With ``ids``, only those titles are redone (after fixing one match).
+    """
     per_folder = Counter(f.lower() for (f,) in con.execute(
         "SELECT folder FROM titles WHERE kind IN ('movie','other')"))
-    rows = con.execute("""SELECT id, folder, file_name, kind, year, imdb_id, tmdb_id, runtime_min,
-                                 resolution, in_library, path FROM titles""").fetchall()
+    dismissed = dict(con.execute("SELECT jf_id, value FROM custom_values WHERE field = 'review_ok'").fetchall())
+    only = f" WHERE id IN ({','.join(str(int(i)) for i in ids)})" if ids else ""
+    rows = con.execute(f"""SELECT id, folder, file_name, kind, year, imdb_id, tmdb_id, runtime_min,
+                                 resolution, in_library, path, jf_id FROM titles{only}""").fetchall()
     out = []
-    for (tid, folder, fname, kind, year, imdb, tmdb, runtime, res, in_lib, path) in rows:
+    for (tid, folder, fname, kind, year, imdb, tmdb, runtime, res, in_lib, path, jf_id) in rows:
         last = PureWindowsPath(folder).name or None
         shared = per_folder[(folder or "").lower()] > 1 and not DVD_STRUCTURE_RE.match(fname or "")
         p = parse_path(last, fname, shared_folder=shared)
@@ -186,6 +191,8 @@ def post_process(con) -> None:
             if p.resolution and res and p.resolution != res:
                 reasons.append(f"name says {p.resolution}, picture is {res}")
             reasons.extend(w for w in p.warnings if w != "no year found" or k == "movie")
+            if reasons and dismissed.get(jf_id) == "; ".join(reasons):
+                reasons = []          # the user said this one is fine
         out.append((k, p.title or None, p.year, p.series, p.series_number,
                     p.order_prefix if p.order_prefix_certain else None, p.edition, p.edition_key,
                     p.resolution, p.imdb_id, p.season, p.episode, p.episode_end, p.episode_title, int(p.is_3d),
@@ -194,8 +201,11 @@ def post_process(con) -> None:
                        p_order_prefix=?, p_edition=?, p_edition_key=?, p_resolution=?, p_imdb_id=?,
                        p_season=?, p_episode=?, p_episode_end=?, p_episode_title=?, is_3d=?, review=?
                        WHERE id=?""", out)
-    con.execute("DELETE FROM titles_fts")
-    con.execute("""
+    if ids:
+        con.execute(f"DELETE FROM titles_fts WHERE rowid IN ({','.join(str(int(i)) for i in ids)})")
+    else:
+        con.execute("DELETE FROM titles_fts")
+    con.execute(f"""
         INSERT INTO titles_fts(rowid, name, original_title, people, terms, file)
         SELECT t.id, t.name, COALESCE(t.original_title, '') || ' ' || COALESCE(t.p_title, ''),
                COALESCE((SELECT group_concat(p.name, ' | ') FROM credits c JOIN people p ON p.id = c.person_id
@@ -203,7 +213,9 @@ def post_process(con) -> None:
                COALESCE((SELECT group_concat(tm.value, ' | ') FROM title_terms tt JOIN terms tm ON tm.id = tt.term_id
                          WHERE tt.title_id = t.id), ''),
                t.folder || ' ' || t.file_name
-        FROM titles t""")
+        FROM titles t{only.replace('id IN', 't.id IN')}""")
+    if ids:
+        return
     con.execute("INSERT INTO titles_fts(titles_fts) VALUES ('optimize')")
     from .library import build_sets, build_shows
     build_sets(con)
@@ -278,3 +290,13 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def refresh_one(con, cfg: dict, rec) -> int:
+    """Store one freshly read Jellyfin item and redo its parsing, flags and search entry."""
+    sy = Syncer(con, cfg.get("media_roots"))
+    sy.add(rec)
+    tid = con.execute("SELECT id FROM titles WHERE jf_id = ?", (rec.jf_id,)).fetchone()[0]
+    post_process(con, [tid])
+    con.commit()
+    return tid
