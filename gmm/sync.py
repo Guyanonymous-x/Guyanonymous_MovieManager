@@ -113,6 +113,7 @@ class Syncer:
         upd = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in ("jf_id",))
         # keep the previous last_seen when the drive is offline now
         upd = upd.replace("last_seen=excluded.last_seen", "last_seen=COALESCE(excluded.last_seen, titles.last_seen)")
+        upd = upd.replace("played=excluded.played", "played=COALESCE(excluded.played, titles.played)")
         self.con.execute(
             f"INSERT INTO titles ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
             f"ON CONFLICT(jf_id) DO UPDATE SET {upd}", [row[c] for c in cols])
@@ -231,6 +232,7 @@ def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online
     is_full = since is None
     sy = Syncer(con, cfg.get("media_roots"), DriveCheck(assume_online))
     jf = cfg.get("jellyfin", {})
+    uid = None
     if from_db:
         from .sources import jellyfin_dbcopy
         meta_dir = str(PureWindowsPath(jf.get("data_dir", "")) / "metadata") if jf.get("data_dir") else None
@@ -263,6 +265,17 @@ def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online
         con.executemany("INSERT OR REPLACE INTO collection_names VALUES (?, ?, ?, ?)", bs)
     except Exception as e:      # noqa: BLE001  names are nice to have
         log(f"  couldn't read collection names: {e}")
+    if not from_db and uid:
+        try:
+            from .sources.jellyfin_api import read_played
+            watched = read_played(client, uid)
+            con.execute("CREATE TEMP TABLE IF NOT EXISTS watched(jf_id TEXT PRIMARY KEY)")
+            con.execute("DELETE FROM watched")
+            con.executemany("INSERT OR IGNORE INTO watched VALUES (?)", [(i,) for i in watched])
+            con.execute("UPDATE titles SET played = (jf_id IN (SELECT jf_id FROM watched))")
+            log(f"  {len(watched):,} watched")
+        except Exception as e:      # noqa: BLE001
+            log(f"  couldn't read watched status: {e}")
     if not from_db:
         from .rename import process_pending
         try:

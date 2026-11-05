@@ -96,6 +96,10 @@ def _record(it: dict) -> Record | None:
 def read(client: JellyfinClient, user_id: str | None = None, since: str | None = None, progress=None):
     if since:
         since = since.replace(" ", "T")
+        # Jellyfin 10.9 fails (HTTP 500, "@MinDateLastSavedForUser") when MinDateLastSaved
+        # is combined with a user, so changes are read without one; watched status is
+        # read separately by read_played().
+        user_id = None
     start = 0
     while True:
         page = client.get("/Items", Recursive="true", IncludeItemTypes="Movie,Video,Trailer",
@@ -127,3 +131,17 @@ def read_one(client: JellyfinClient, jf_id: str, user_id: str | None = None) -> 
     page = client.get("/Items", Ids=jf_id, Fields=FIELDS, userId=user_id, EnableImages="false")
     items = page.get("Items") or []
     return _record(items[0]) if items else None
+
+
+def read_played(client: JellyfinClient, user_id: str) -> set[str]:
+    """Ids of every movie/video the user has watched (ids only, so it's quick)."""
+    out, start = set(), 0
+    while True:
+        page = client.get("/Items", Recursive="true", IncludeItemTypes="Movie,Video", IsPlayed="true",
+                          userId=user_id, StartIndex=start, Limit=5000, EnableImages="false",
+                          EnableUserData="false", Fields="")
+        items = page.get("Items") or []
+        out.update(i["Id"] for i in items)
+        start += len(items)
+        if not items or start >= (page.get("TotalRecordCount") or 0):
+            return out

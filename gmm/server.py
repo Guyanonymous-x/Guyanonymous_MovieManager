@@ -623,6 +623,11 @@ class Handler(BaseHTTPRequestHandler):
         cached = self.app.poster_dir / jf_id[:2] / f"{jf_id}-{size}.jpg"
         if cached.is_file():
             return self.send_bytes(cached.read_bytes(), "image/jpeg", cache=7 * 86400)
+        row = self.app.db().execute("SELECT image_path, status FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+        if row and row["status"] != "online" and row["image_path"] and "metadata" not in row["image_path"].lower():
+            # the poster is a file next to the movie on a drive that's off: don't make Jellyfin log an error
+            self.send_response(HTTPStatus.NO_CONTENT)
+            return self.end_headers()
         if self.app.jf:
             try:
                 data, ctype = self.app.jf.get_bytes(f"/Items/{jf_id}/Images/Primary",
