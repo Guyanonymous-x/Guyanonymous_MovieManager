@@ -322,3 +322,6 @@ body.tab-sets #viewSeg, body.tab-tv #viewSeg, body.tab-sets #sort, body.tab-tv #
   .cand { grid-template-columns: 70px 1fr; } .cand .cp { width: 70px; }
   .cand .go { grid-column: 1 / -1; flex-direction: row; }
 }
+
+.stale { position: sticky; top: 0; z-index: 80; background: #5a3410; color: #ffe2bf; padding: 10px 16px; text-align: center; font-size: 13.5px;
+  border-bottom: 1px solid #a8641f; }

@@ -10,6 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
+const PAGE_VERSION = "0.5.1";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
@@ -705,6 +706,9 @@ addEventListener("scroll", closeMenu, { passive: true });
 // ------------------------------------------------------------------ status + sync
 async function loadStatus() {
   try { server = await api("/api/status"); } catch { return; }
+  if (server.version !== PAGE_VERSION && !$("#staleBanner")) {
+    document.body.insertAdjacentHTML("afterbegin", `<div id="staleBanner" class="stale">The Movie Manager program running on the main PC is version ${esc(server.version)}, but this page is ${PAGE_VERSION}. Close the Movie Manager window and start <b>Movie Manager.cmd</b> again to finish updating.</div>`);
+  }
   const dot = $("#syncDot");
   dot.className = "dot " + (server.sync.running ? "busy" : "ok");
   $("#driveChips").innerHTML = server.drives.map(d => `<button class="chip" data-drive="${esc(d.drive)}" title="${d.titles.toLocaleString()} titles">${esc(d.drive.replace("\\", ""))}${d.offline && !d.online ? " ·off" : ""}</button>`).join("");

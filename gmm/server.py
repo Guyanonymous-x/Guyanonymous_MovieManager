@@ -477,7 +477,7 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript",):
             ctype += "; charset=utf-8"
-        self.send_bytes(f.read_bytes(), ctype)
+        self.send_bytes(f.read_bytes(), ctype)       # no-cache: an update shows on the next reload
 
     def image(self, jf_id: str, width: int):
         """Poster: from the app's own cache, else Jellyfin (then cached), else Jellyfin's file on disk.
