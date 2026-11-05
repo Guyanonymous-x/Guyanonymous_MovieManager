@@ -223,10 +223,51 @@ def post_process(con, ids: list[int] | None = None) -> None:
     build_shows(con)
 
 
+class SyncBusy(Exception):
+    pass
+
+
+class _OneAtATime:
+    """Only one sync at a time, across every window and program (a lock on data/sync.lock)."""
+
+    def __init__(self, folder: Path):
+        self.f = open(folder / "sync.lock", "a+")
+
+    def __enter__(self):
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.f.close()
+            raise SyncBusy("A sync is already running (in this window or another one). Let it finish first.")
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        self.f.close()
+
+
 def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online: bool = False,
         catalog_path: str | None = None, log=print) -> dict:
-    t0 = time.time()
     path = Path(catalog_path) if catalog_path else data_dir(cfg) / "catalog.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _OneAtATime(path.parent):
+        return _run(cfg, from_db, full, assume_online, path, log)
+
+
+def _run(cfg: dict, from_db, full, assume_online, path: Path, log) -> dict:
+    t0 = time.time()
     con = catalog.connect(path)
     since = None if full else catalog.get_meta(con, "last_date_saved")
     is_full = since is None
@@ -252,8 +293,9 @@ def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online
     for rec in records:
         sy.add(rec)
         latest = max(latest, rec.date_saved or "")
+        if sy.count % 300 == 0:
+            con.commit()                               # let other writers in between pages
         if sy.count % 5000 == 0:
-            con.commit()
             log(f"  {sy.count:,} items")
     result = {"items": sy.count}
     if is_full:
@@ -304,7 +346,11 @@ def main(argv=None) -> int:
     ap.add_argument("--assume-online", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     cfg = load_config()
-    res = run(cfg, args.from_db, args.full, args.assume_online, args.catalog)
+    try:
+        res = run(cfg, args.from_db, args.full, args.assume_online, args.catalog)
+    except SyncBusy as e:
+        print(e)
+        return 1
     print(res)
     return 0
 

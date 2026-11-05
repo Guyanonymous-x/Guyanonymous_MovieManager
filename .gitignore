@@ -34,3 +34,4 @@ desktop.ini
 
 # --- Local release copies (git already holds the history) ---
 \!releases/
+sync.lock

@@ -72,8 +72,9 @@ def fetch_sets(con, key: str, log=print, limit: int | None = None) -> int:
         todo = todo[:limit]
     log(f"{len(todo):,} sets to look up on TMDB")
     n = 0
+    con.commit()
     for sid, coll in todo:
-        data = _get(f"/collection/{coll}", key)
+        data = _get(f"/collection/{coll}", key)      # network first, outside any write
         stamp = dt.datetime.now().isoformat(timespec="seconds")
         if data:
             parts = [p for p in parts_from_collection(data) if p["released"]]
@@ -83,9 +84,9 @@ def fetch_sets(con, key: str, log=print, limit: int | None = None) -> int:
                                          data.get("name"), sid))
         else:
             con.execute("UPDATE sets SET fetched_at = ? WHERE id = ?", (stamp, sid))
+        con.commit()                                   # hold the write lock only for an instant
         n += 1
         if n % 100 == 0:
-            con.commit()
             log(f"  {n:,} / {len(todo):,}")
         time.sleep(0.03)
     con.commit()

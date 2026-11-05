@@ -182,7 +182,9 @@ NEW_COLUMNS = {  # added after version 1
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
-    con = sqlite3.connect(str(path), timeout=30, check_same_thread=False)
+    # Several parts of the app (server, sync, TMDB update, renames) may write at once;
+    # wait up to two minutes for another writer rather than failing.
+    con = sqlite3.connect(str(path), timeout=120, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     for table, cols in NEW_COLUMNS.items():
@@ -195,6 +197,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
     con.execute("PRAGMA synchronous = NORMAL")
     con.execute("PRAGMA cache_size = -65536")
     con.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+    con.commit()      # never leave a write open: it would lock everyone else out
     return con
 
 

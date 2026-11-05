@@ -91,5 +91,27 @@ class SyncRules(unittest.TestCase):
         self.assertEqual(len(hit), 1)
 
 
+class Locking(unittest.TestCase):
+    def test_only_one_sync_at_a_time(self):
+        from gmm.sync import SyncBusy, _OneAtATime
+        with tempfile.TemporaryDirectory() as d:
+            with _OneAtATime(Path(d)):
+                with self.assertRaises(SyncBusy):
+                    with _OneAtATime(Path(d)):
+                        pass
+            with _OneAtATime(Path(d)):      # free again afterwards
+                pass
+
+    def test_opening_the_catalog_does_not_hold_a_write_lock(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            a = catalog.connect(Path(d) / "c.db")             # e.g. the TMDB updater, left open
+            b = sqlite3.connect(str(Path(d) / "c.db"), timeout=0.2)
+            b.execute("INSERT INTO meta VALUES ('x', 'y')")   # e.g. a sync: must not be locked out
+            b.commit()
+            b.close()
+            a.close()
+
+
 if __name__ == "__main__":
     unittest.main()
