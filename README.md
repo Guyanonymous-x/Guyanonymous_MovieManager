@@ -52,6 +52,19 @@ Open any title and press **Fix match** (or right-click → *Fix match…*). From
 
 Candidates come from TMDB when a TMDB key is in `config.json`, otherwise from Jellyfin's own search.
 
+### Renaming files and folders (optional)
+
+After **This is it**, the workbench offers **Rename the files too?**; it's also under **Rename…** in a title's details and in the right-click menu.
+
+- Suggested names come from your template (`naming.movie_template` in `config.json`, default `{title} ({year}){ edition}{ [resolution]}`), using the corrected title and year, the real picture size, and keeping your watch-order prefixes (`05 Iron Man`) and series numbering (`Star Wars 01 - A New Hope`). Both names can be edited before renaming.
+- Subtitles, `.nfo` files and posters named after the movie are renamed with it.
+- **Split films** (`cd1`/`cd2`, `part 1`, `disc 2`, `(1-2)`, `1of2` …) are renamed together as `Name (Year) - part1`, `- part2`, the form Jellyfin joins back into one film. Two different films that just happen to be called "Part 1" and "Part 2" are left alone when Jellyfin has them as different films.
+- The folder is renamed only when it's the movie's own folder; in a collection folder or a folder of several films only the files are renamed.
+- Optionally the IMDb ID is added to the folder name (`[imdbid-tt1013752]`) so Jellyfin always identifies it correctly.
+- Jellyfin is told about the old and new paths; once it has picked up the new path, the app re-applies the same match to it and carries over your own fields. If Jellyfin is slow, this finishes in the background or at the next sync.
+- **History file:** each renamed folder gets `Movie Manager rename history.txt`, listing the original folder and file names first and then every rename with its date and the film it was matched to. **Use the original names** in the rename screen puts the original names back.
+- Never on a drive that's off, never overwrites, and undoes itself if Windows refuses part-way (for example if the movie is playing).
+
 ### Sets
 
 - **TMDB collections** come from Jellyfin (each film's collection id), in release order. With a free TMDB API key in `config.json`, each set shows "3 of 5" and lists the films you don't have; without one it shows how many you own.

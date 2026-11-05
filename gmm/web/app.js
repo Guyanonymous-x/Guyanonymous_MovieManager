@@ -10,7 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
-const PAGE_VERSION = "0.5.3";   // keep in step with gmm/__init__.py
+const PAGE_VERSION = "0.6.0";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
@@ -360,6 +360,7 @@ async function openIdentify(id, q) {
         </div>
         <div class="actions">
           ${flags.length ? `<button class="btn" data-wb="dismiss">Jellyfin is right · clear the flag</button>` : ""}
+          <button class="btn" data-wb="rename" ${canAct ? "" : "disabled"}>Rename files…</button>
           ${d.last_change && d.can_edit ? `<button class="btn" data-wb="undo">Undo my last change (back to ${esc(d.last_change.before.title || "?")})</button>` : ""}
         </div>
         <div class="wb-note${backupOld ? " bad" : ""}">${backup}</div>
@@ -380,6 +381,7 @@ async function openIdentify(id, q) {
     const w = b.dataset.wb;
     try {
       if (w === "play" || w === "open") return act(w, { ...items.get(id), ...f, jf_id: id });
+      if (w === "rename") return openRename(id, {});
       b.disabled = true;
       if (w === "dismiss") { await post(`/api/review/${id}/dismiss`); toast("Flag cleared"); return advance(id); }
       if (w === "undo") { b.textContent = "Undoing…"; const r = await post(`/api/identify/${id}/undo`); toast(`Restored: ${r.title || "previous match"}`); openIdentify(id); }
@@ -403,10 +405,89 @@ async function openIdentify(id, q) {
         r = await send(true);
       }
       toast(r.updated ? `Fixed: ${r.title}${r.year ? " (" + r.year + ")" : ""}` : "Sent to Jellyfin; it may take a moment to update");
-      advance(id);
+      openRename(id, { afterFix: true });
     } catch (e) { toast(e.message); b.disabled = false; b.textContent = "This is it"; }
   });
 }
+// ------------------------------------------------------------------ rename files
+const prefIds = () => { try { return localStorage.getItem("gmm.addIds") === "1"; } catch { return false; } };
+async function openRename(id, opts) {
+  closeMenu();
+  detail.classList.add("open", "wide"); $("#scrim").classList.add("open"); detail.setAttribute("aria-hidden", "false");
+  $("#detailBody").innerHTML = '<div class="empty">Working out the new names…</div>';
+  wbId = id;
+  let addIds = prefIds(), folderVal = null, fileVal = null, plan;
+  const qs = () => {
+    const p = new URLSearchParams();
+    if (addIds) p.set("ids", "1");
+    if (folderVal != null) p.set("folder", folderVal);
+    if (fileVal != null) p.set("file", fileVal);
+    return p;
+  };
+  const stemOf = n => n.replace(/\.[^.]+$/, "");
+  const extOf = n => (n.match(/\.[^.]+$/) || [""])[0];
+  async function fetchPlan() { plan = await api(`/api/rename/${id}/preview?` + qs()); }
+  function draw() {
+    const m = plan.match, h = plan.history;
+    const ok = plan.changed && !plan.problems.length && plan.can_edit;
+    $("#detailBody").innerHTML = `
+      <div class="wb-head"><h2>Rename the files${opts.afterFix ? " too?" : ""}</h2><span class="num">${esc(m.title || "")}${m.year ? " (" + m.year + ")" : ""}${m.imdb_id ? " · " + esc(m.imdb_id) : ""}</span></div>
+      <div class="rn">
+        <p class="num" style="margin-top:0">Jellyfin is told about the new names and keeps this match. A history file in the folder records the original names and every rename.</p>
+        <div class="rn-grid">
+          <div class="rn-lbl">Folder</div>
+          <div><div class="rn-old">${esc(plan.folder_name)}</div>
+            ${plan.folder_note ? `<div class="rn-note">Stays as it is: ${esc(plan.folder_note)}.</div>`
+              : `<input id="rnFolder" class="rn-in" value="${esc(folderVal != null ? folderVal : plan.new_folder_name)}" spellcheck="false">`}</div>
+          <div class="rn-lbl">File</div>
+          <div><div class="rn-old">${esc(plan.file_name)}</div>
+            <div class="rn-row"><input id="rnFile" class="rn-in" value="${esc(fileVal != null ? fileVal : plan.edit_stem)}" spellcheck="false"><span class="rn-ext">${plan.parts.length ? " - part1…" : ""}${esc(extOf(plan.file_name))}</span></div></div>
+          ${plan.parts.length ? `<div class="rn-lbl">Parts</div><div><div class="rn-note" style="margin-bottom:4px">A film split into ${plan.parts.length} files: all parts are renamed together, in the form Jellyfin joins back into one film.</div>${plan.parts.map(x => `<div class="rn-side"><span>${esc(x.old)}</span> → <span>${esc(x.new)}</span></div>`).join("")}</div>` : ""}
+          ${plan.sidecars.length ? `<div class="rn-lbl">Also</div><div>${plan.sidecars.map(x => `<div class="rn-side"><span>${esc(x.old)}</span> → <span>${esc(x.new)}</span></div>`).join("")}</div>` : ""}
+        </div>
+        ${plan.folder_note ? "" : `<label class="rn-check"><input type="checkbox" id="rnIds" ${addIds ? "checked" : ""} ${m.imdb_id ? "" : "disabled"}> Add the IMDb ID to the folder name, e.g. <code>[imdbid-${esc(m.imdb_id || "tt…")}]</code>, so Jellyfin always identifies it correctly</label>`}
+        ${h && h.original_folder ? `<div class="rn-hist">Originally: <b>${esc(h.original_folder)}</b> / <b>${esc(h.original_file)}</b> · renamed ${h.renames} ${h.renames === 1 ? "time" : "times"} <button class="link" id="rnOrig">Use the original names</button></div>` : ""}
+        ${plan.pending ? '<div class="alert">Jellyfin is still catching up with the last rename of this title.</div>' : ""}
+        ${plan.problems.length ? `<div class="alert"><ul>${plan.problems.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+        ${!plan.changed && !plan.problems.length ? '<div class="num">The names are already like this.</div>' : ""}
+        ${plan.can_edit ? "" : '<div class="alert">Renaming can only be done from the main PC.</div>'}
+        <div class="actions" style="margin-top:16px">
+          <button class="btn primary" id="rnGo" ${ok ? "" : "disabled"}>Rename</button>
+          <button class="btn" id="rnSkip">${opts.afterFix ? "Not now" : "Cancel"}</button>
+          <button class="link" id="rnReset">Back to suggested names</button>
+        </div>
+      </div>`;
+    let t;
+    const live = () => { clearTimeout(t); t = setTimeout(async () => {
+      if ($("#rnFolder")) folderVal = $("#rnFolder").value;
+      fileVal = $("#rnFile").value;
+      const active = document.activeElement && document.activeElement.id, pos = document.activeElement && document.activeElement.selectionStart;
+      await fetchPlan(); draw();
+      if (active && $("#" + active)) { $("#" + active).focus(); try { $("#" + active).setSelectionRange(pos, pos); } catch {} }
+    }, 350); };
+    if ($("#rnFolder")) $("#rnFolder").oninput = live;
+    $("#rnFile").oninput = live;
+    if ($("#rnIds")) $("#rnIds").onchange = async e => { addIds = e.target.checked; try { localStorage.setItem("gmm.addIds", addIds ? "1" : "0"); } catch {} folderVal = null; await fetchPlan(); draw(); };
+    if ($("#rnOrig")) $("#rnOrig").onclick = async () => { folderVal = h.original_folder; fileVal = stemOf(h.original_file); addIds = false; await fetchPlan(); draw(); };
+    $("#rnReset").onclick = async () => { folderVal = fileVal = null; await fetchPlan(); draw(); };
+    $("#rnSkip").onclick = () => opts.afterFix ? advance(id) : openDetail(id);
+    $("#rnGo").onclick = async () => {
+      $("#rnGo").disabled = true; $("#rnGo").textContent = "Renaming…";
+      try {
+        const body = { add_ids: addIds };
+        if (folderVal != null && !plan.folder_note) body.folder = folderVal;
+        if (fileVal != null) body.file = fileVal;
+        const r = await post(`/api/rename/${id}`, body);
+        const it = items.get(id); if (it) { it.path = r.new_path; it.file_name = r.new_path.split("\\").pop(); }
+        toast(r.status === "jellyfin_notified" ? "Renamed. Jellyfin is updating its entry." : r.status === "renamed" ? "Renamed." : r.status);
+        opts.afterFix ? advance(id) : openDetail(id);
+      } catch (e) { toast(e.message); $("#rnGo").disabled = false; $("#rnGo").textContent = "Rename"; }
+    };
+  }
+  try { await fetchPlan(); } catch (e) { $("#detailBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (wbId === id) draw();
+}
+
 function advance(id) {
   const ids = queueIds(), pos = ids.indexOf(id);
   const next = pos >= 0 ? ids[pos + 1] : null;
@@ -633,6 +714,7 @@ async function openDetail(id) {
           <button class="btn${d.review ? "" : " primary"}" data-act="open" ${canAct ? "" : `disabled title="${esc(why)}"`}>Open folder</button>
           <button class="btn" data-act="play" ${canAct ? "" : `disabled title="${esc(why)}"`}>Play</button>
           <button class="btn${d.review ? " primary" : ""}" data-act="identify">Fix match</button>
+          <button class="btn" data-act="rename" ${canAct ? "" : `disabled title="${esc(why)}"`}>Rename…</button>
           <button class="btn" data-act="copy">Copy path</button>
           ${d.imdb_id ? `<a class="btn" href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}
           <a class="btn" href="https://www.google.com/search?q=${searchQ}" target="_blank" rel="noopener">Web search</a>
@@ -707,6 +789,7 @@ async function act(what, it) {
     else if (what === "web") window.open(`https://www.google.com/search?q=${encodeURIComponent(`${it.p_title || it.name} ${it.p_year || it.year || ""} film`)}`, "_blank", "noopener");
     else if (what === "details") openDetail(it.jf_id);
     else if (what === "identify") openIdentify(it.jf_id);
+    else if (what === "rename") openRename(it.jf_id, {});
     else if (what === "similar" ) { S = { ...blank(), view: S.view, q: it.p_title || it.name }; refresh(true); }
   } catch (e) { toast(e.message); }
 }
@@ -718,7 +801,8 @@ function openMenu(it, x, y) {
   const why = !server.local ? "main PC only" : off ? `drive ${it.drive} off` : "";
   menu.innerHTML = `<div class="mh">${esc(it.name)}${yearOf(it) ? ` (${esc(yearOf(it))})` : ""}</div>
     <button data-a="details">Show details</button>
-    <button data-a="identify">Fix match…</button><hr>
+    <button data-a="identify">Fix match…</button>
+    <button data-a="rename" ${server.local && !off ? "" : "disabled"}>Rename files…</button><hr>
     <button data-a="open" ${server.local && !off ? "" : "disabled"}>Open folder in Explorer${why ? `<small>${esc(why)}</small>` : ""}</button>
     <button data-a="play" ${server.local && !off ? "" : "disabled"}>Play in default player${why ? `<small>${esc(why)}</small>` : ""}</button>
     <button data-a="copyFolder">Copy folder path</button>

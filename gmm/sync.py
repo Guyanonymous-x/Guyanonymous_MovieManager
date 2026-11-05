@@ -263,6 +263,14 @@ def run(cfg: dict, from_db: str | None = None, full: bool = False, assume_online
         con.executemany("INSERT OR REPLACE INTO collection_names VALUES (?, ?, ?, ?)", bs)
     except Exception as e:      # noqa: BLE001  names are nice to have
         log(f"  couldn't read collection names: {e}")
+    if not from_db:
+        from .rename import process_pending
+        try:
+            n = process_pending(con, client, cfg, path.parent, log)
+            if n:
+                log(f"Finished {n} rename(s) in Jellyfin")
+        except Exception as e:      # noqa: BLE001
+            log(f"  couldn't finish pending renames: {e}")
     log("Parsing names, building sets, TV shows and the search index ...")
     post_process(con)
     if latest:

@@ -26,7 +26,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, catalog, frames, identify, library, search
+from . import __version__, catalog, frames, identify, library, rename, search
 from .config import data_dir, load_config
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -64,6 +64,27 @@ class App:
         self.image_errors += 1
         if self.image_errors in (1, 100, 1000):
             print(f"Couldn't get a poster from Jellyfin ({self.image_errors} so far): {e}", file=sys.stderr)
+
+    def start_pending_worker(self):
+        """Finish renames in the background: wait for Jellyfin to see the new path, then re-apply the match."""
+        if getattr(self, "_pending_thread", None) and self._pending_thread.is_alive():
+            return
+
+        def work():
+            data = self.catalog_path.parent
+            for _ in range(80):                    # about 20 minutes
+                if not rename.load_pending(data) or not self.jf:
+                    return
+                time.sleep(15)
+                con = self.writer()
+                try:
+                    rename.process_pending(con, self.jf, self.cfg, data, log=lambda m: print(m))
+                except Exception as e:      # noqa: BLE001
+                    print(f"Couldn't finish a rename yet: {e}")
+                finally:
+                    con.close()
+        self._pending_thread = threading.Thread(target=work, daemon=True)
+        self._pending_thread.start()
 
     @property
     def tmdb_key(self) -> str | None:
@@ -190,6 +211,7 @@ def status(app: App, client_is_local: bool) -> dict:
         "last_sync": catalog.get_meta(con, "last_sync"), "counts": counts, "drives": drives,
         "sync": app.sync_state, "jellyfin": bool(app.jf),
         "tmdb": bool(app.tmdb_key),
+        "pending_renames": len(rename.load_pending(app.catalog_path.parent)),
         "can_edit": client_is_local or bool((app.cfg.get("server") or {}).get("allow_network_edits")),
         "sets": dict(con.execute("SELECT source, count(*) FROM sets GROUP BY source").fetchall()),
         "shows": con.execute("SELECT count(*) FROM shows").fetchone()[0],
@@ -281,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(status(self.app, self.is_local()))
             if p.startswith("/api/identify/"):
                 return self.send_json(self.identify_info(p.rsplit("/", 1)[-1], _q(qs, "q")))
+            m = re.match(r"^/api/rename/([0-9a-f]{32})/preview$", p)
+            if m:
+                return self.rename_preview(m.group(1), qs)
             if p.startswith("/api/frame/"):
                 _, _, _, jf_id, idx = p.split("/")
                 return self.frame(jf_id, int(idx))
@@ -301,6 +326,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/identify/([0-9a-f]{32})/(apply|undo)$", p)
             if m:
                 return self.identify_action(m.group(1), m.group(2), body)
+            m = re.match(r"^/api/rename/([0-9a-f]{32})$", p)
+            if m:
+                return self.rename_do(m.group(1), body)
             if p == "/api/review/bulk":
                 return self.review_bulk(body.get("action"), body.get("ids") or [])
             m = re.match(r"^/api/review/([0-9a-f]{32})/(dismiss|restore)$", p)
@@ -440,6 +468,77 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"ok": True, "updated": bool(rec and (rec.tmdb_id, rec.imdb_id) != (t["tmdb_id"], t["imdb_id"])),
                                "title": rec.name if rec else None, "year": rec.year if rec else None})
 
+    def _title_row(self, jf_id: str):
+        r = self.app.db().execute("SELECT * FROM titles WHERE jf_id = ?", (jf_id,)).fetchone()
+        return dict(r) if r else None
+
+    def _ids_in_folder(self, t: dict) -> dict:
+        folder = os.path.dirname(t["path"])
+        rows = self.app.db().execute("SELECT path, imdb_id FROM titles WHERE path LIKE ? AND imdb_id IS NOT NULL",
+                                     (folder.replace("%", "_") + "%",)).fetchall()
+        return {os.path.basename(r["path"]): r["imdb_id"] for r in rows if os.path.dirname(r["path"]) == folder}
+
+    def rename_preview(self, jf_id: str, qs):
+        t = self._title_row(jf_id)
+        if not t:
+            return self.send_json({"error": "not found"}, 404)
+        plan = rename.preview(t, self.app.cfg, add_ids=_q(qs, "ids") == "1",
+                              folder_new=_q(qs, "folder") or None, file_new_stem=_q(qs, "file") or None,
+                              ids_by_file=self._ids_in_folder(t))
+        plan["can_edit"] = self.can_edit()
+        plan["match"] = {"title": t["name"], "year": t["year"], "imdb_id": t["imdb_id"], "tmdb_id": t["tmdb_id"]}
+        plan["pending"] = any(p["old_jf_id"] == jf_id for p in rename.load_pending(self.app.catalog_path.parent))
+        return self.send_json(plan)
+
+    def rename_do(self, jf_id: str, body: dict):
+        if not self.can_edit():
+            return self.send_json({"error": "Renaming can only be done from the main PC."}, 403)
+        t = self._title_row(jf_id)
+        if not t:
+            return self.send_json({"error": "not found"}, 404)
+        plan = rename.preview(t, self.app.cfg, add_ids=bool(body.get("add_ids")),
+                              folder_new=body.get("folder") or None, file_new_stem=body.get("file") or None,
+                              ids_by_file=self._ids_in_folder(t))
+        note = ", ".join(str(x) for x in (t["name"], t["year"], t["imdb_id"]) if x)
+        try:
+            new_path = rename.apply(plan, f"matched to {note}" if note else "")
+        except rename.RenameError as e:
+            return self.send_json({"error": str(e)}, 409)
+        new_folder = os.path.dirname(new_path)
+        moved = rename.new_paths(plan, new_path)
+        others = []
+        con = self.app.writer()
+        try:
+            for o, n in moved:
+                for r in con.execute("SELECT jf_id FROM titles WHERE path = ?", (o,)).fetchall():
+                    con.execute("UPDATE titles SET path = ?, folder = ?, file_name = ? WHERE jf_id = ?",
+                                (n, new_folder, os.path.basename(n), r["jf_id"]))
+                    if r["jf_id"] != jf_id:
+                        others.append(r["jf_id"])
+            con.commit()
+        finally:
+            con.close()
+        identify.log_change(self.app.changes_log, {"action": "rename", "jf_id": jf_id,
+                                                   "before": {"path": t["path"]}, "after": {"path": new_path}})
+        status = "renamed"
+        if self.app.jf:
+            data = self.app.catalog_path.parent
+            items = rename.load_pending(data)
+            first = moved[0][1]                       # Jellyfin files a split film under its first part
+            items.append({"old_jf_id": jf_id, "other_jf_ids": others, "old_path": t["path"], "new_path": first,
+                          "match": {"tmdb_id": t["tmdb_id"], "imdb_id": t["imdb_id"],
+                                    "title": t["name"], "year": t["year"]},
+                          "created": time.time()})
+            rename.save_pending(data, items)
+            try:
+                rename.notify_jellyfin(self.app.jf, [o for o, _ in moved], [n for _, n in moved],
+                                       plan["folder"], new_folder)
+                status = "jellyfin_notified"
+            except Exception as e:      # noqa: BLE001
+                status = f"Renamed, but Jellyfin couldn't be told yet ({e}); the next sync will catch up."
+            self.app.start_pending_worker()
+        return self.send_json({"ok": True, "new_path": new_path, "status": status})
+
     def review_bulk(self, action: str, ids: list):
         if action not in ("dismiss", "restore"):
             return self.send_json({"error": "bad action"}, 400)
@@ -575,6 +674,8 @@ def serve(cfg: dict, host: str, port: int, catalog_path: Path):
         print("Double-click 'Stop Movie Manager.cmd', then start it again.")
         return
     Handler.app = App(cfg, catalog_path)
+    if rename.load_pending(catalog_path.parent):
+        Handler.app.start_pending_worker()
     if Handler.app.jf:
         try:
             info = Handler.app.jf.get("/System/Info/Public")
