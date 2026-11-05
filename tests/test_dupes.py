@@ -40,6 +40,23 @@ class Dupes(unittest.TestCase):
         post_process(self.con)
         self.con.commit()
 
+    def test_mismatched_part_twos_do_not_chain(self):
+        # Jellyfin reads "(2-2)" as season 2 episode 2 and matches every part 2 to the same TV episode
+        recs, n = [], 0
+        for title, tt in (("Wild at Heart", "tt0100935"), ("Dead Again", "tt0101669"), ("Heat", "tt0113277")):
+            for part in (1, 2):
+                n += 1
+                f = self.file(f"P/{title} (1990)/{title} (1990) ({tt}) ({part}-2).avi")
+                recs.append(rec(n, f, name=title if part == 1 else "Season 2, Episode 2", year=1990 if part == 1 else 1998,
+                                imdb_id=tt if part == 1 else "tt0741515"))
+        w = self.file("W2/Wild at Heart (1990) [1080p]/Wild at Heart (1990) [1080p].mkv")
+        recs.append(rec(99, w, name="Wild at Heart", year=1990, imdb_id="tt0100935"))
+        self.load(recs)
+        groups = dupes.find_groups(self.con)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["copies"], 2)
+        self.assertEqual(groups[0]["title"], "Wild at Heart")
+
     def test_groups(self):
         a = self.file("S/Sons (2025) [1080p] [WEBRip]/Sons.2025.1080p.WEBRip.x265.mp4")
         b = self.file("S/Sons (2025) [1080p] [BluRay]/Sons.2025.1080p.BluRay.x264.mp4")

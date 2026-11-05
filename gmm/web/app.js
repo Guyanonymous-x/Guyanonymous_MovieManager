@@ -10,7 +10,7 @@ const api = async (path, opts) => {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 };
-const PAGE_VERSION = "0.7.0";   // keep in step with gmm/__init__.py
+const PAGE_VERSION = "0.7.1";   // keep in step with gmm/__init__.py
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 
 const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
@@ -268,11 +268,16 @@ async function openDupes(key) {
     const row = (label, fn) => `<tr><th>${label}</th>${d.copies.map(c => `<td class="${choice[c.jf_id]}">${fn(c)}</td>`).join("")}</tr>`;
     $("#detailBody").innerHTML = `
       <div class="wb-head"><h2>${esc(g.title || "")}${g.year ? ` (${g.year})` : ""}</h2><span class="num">${d.copies.length} copies · best value in each row is highlighted</span></div>
-      ${g.names_differ ? `<div class="alert" style="margin:12px 22px 0">The file names suggest these may be <b>different films</b> that Jellyfin matched to the same title. Use <b>Fix match</b> on the wrong ones instead of setting anything aside.</div>` : ""}
+      ${g.names_differ ? `<div class="alert" style="margin:12px 22px 0">The file names suggest these may be <b>different films</b> that Jellyfin matched to the same title. Use <b>Fix match</b> on the wrong ones instead of setting anything aside.${d.copies.some(c => c.parts > 1) ? " For a film split into parts, <b>Rename parts</b> to the <i>- part1</i> / <i>- part2</i> form lets Jellyfin join them into one film, which stops it matching part 2 as a TV episode." : ""}</div>` : ""}
       <div class="cmpwrap"><table class="cmp">
         <thead><tr><th></th>${d.copies.map(c => `<th class="${choice[c.jf_id]}">
           <div class="cp"><img loading="lazy" alt="" src="/img/${c.jf_id}?w=200" onerror="this.remove()"></div>
-          ${c.jf_id === d.suggest ? '<div class="sugg">Suggested keep</div>' : '<div class="sugg blank"></div>'}
+          ${c.jf_id === d.suggest && !g.names_differ ? '<div class="sugg">Suggested keep</div>' : '<div class="sugg blank"></div>'}
+          <div class="col-acts">
+            <button class="link" data-fix="${c.jf_id}">Fix match</button>
+            ${c.removed_to ? "" : `<button class="link" data-ren="${c.jf_id}">${c.parts > 1 ? "Rename parts" : "Rename"}</button>`}
+            <button class="link" data-det="${c.jf_id}">Details</button>
+          </div>
           ${c.removed_to ? `<div class="gone-note">Set aside</div><button class="btn" data-restore="${c.jf_id}">Restore</button>`
             : `<div class="seg kr"><button data-kr="${c.jf_id}" data-v="keep" class="${choice[c.jf_id] === "keep" ? "on" : ""}">Keep</button><button data-kr="${c.jf_id}" data-v="remove" class="${choice[c.jf_id] === "remove" ? "on rm" : ""}">Remove</button></div>`}
         </th>`).join("")}</tr></thead>
@@ -293,7 +298,6 @@ async function openDupes(key) {
           ${row("Added", c => esc(c.added || "—"))}
           ${row("Watched", c => c.played ? "yes" : "—")}
           ${row("Flags", c => c.review ? `<span class="warnline">${esc(c.review)}</span>` : "—")}
-          ${row("", c => `<button class="link" data-fix="${c.jf_id}">Fix match</button> · <button class="link" data-det="${c.jf_id}">Details</button>`)}
         </tbody></table></div>
       <div class="cmp-foot">
         <button class="btn primary" id="dpGo" ${removing.length && keeping.length && server.can_edit ? "" : "disabled"}>${removing.length ? `Set aside ${removing.length} ${removing.length === 1 ? "copy" : "copies"} (${fmtSize(removing.reduce((a, c) => a + c.size, 0))})` : "Choose copies to remove"}</button>
@@ -302,7 +306,8 @@ async function openDupes(key) {
       </div>`;
     const body = $("#detailBody");
     $$("[data-kr]", body).forEach(b => b.onclick = () => { choice[b.dataset.kr] = b.dataset.v; draw(); });
-    $$("[data-fix]", body).forEach(b => b.onclick = () => openIdentify(b.dataset.fix));
+    $$("[data-fix]", body).forEach(b => b.onclick = () => { openIdentify(b.dataset.fix); wbReturn = () => openDupes(key); });
+    $$("[data-ren]", body).forEach(b => b.onclick = () => { openRename(b.dataset.ren, { afterFix: true }); wbReturn = () => openDupes(key); });
     $$("[data-det]", body).forEach(b => b.onclick = () => openDetail(b.dataset.det));
     $$("[data-restore]", body).forEach(b => b.onclick = async () => {
       b.disabled = true;
@@ -584,7 +589,7 @@ async function openRename(id, opts) {
     if ($("#rnIds")) $("#rnIds").onchange = async e => { addIds = e.target.checked; try { localStorage.setItem("gmm.addIds", addIds ? "1" : "0"); } catch {} folderVal = null; await fetchPlan(); draw(); };
     if ($("#rnOrig")) $("#rnOrig").onclick = async () => { folderVal = h.original_folder; fileVal = stemOf(h.original_file); addIds = false; await fetchPlan(); draw(); };
     $("#rnReset").onclick = async () => { folderVal = fileVal = null; await fetchPlan(); draw(); };
-    $("#rnSkip").onclick = () => opts.afterFix ? advance(id) : openDetail(id);
+    $("#rnSkip").onclick = () => opts.afterFix || wbReturn ? advance(id) : openDetail(id);
     $("#rnGo").onclick = async () => {
       $("#rnGo").disabled = true; $("#rnGo").textContent = "Renaming…";
       try {
@@ -594,7 +599,7 @@ async function openRename(id, opts) {
         const r = await post(`/api/rename/${id}`, body);
         const it = items.get(id); if (it) { it.path = r.new_path; it.file_name = r.new_path.split("\\").pop(); }
         toast(r.status === "jellyfin_notified" ? "Renamed. Jellyfin is updating its entry." : r.status === "renamed" ? "Renamed." : r.status);
-        opts.afterFix ? advance(id) : openDetail(id);
+        opts.afterFix || wbReturn ? advance(id) : openDetail(id);
       } catch (e) { toast(e.message); $("#rnGo").disabled = false; $("#rnGo").textContent = "Rename"; }
     };
   }
@@ -602,7 +607,9 @@ async function openRename(id, opts) {
   if (wbId === id) draw();
 }
 
+let wbReturn = null;      // where to go back to after a fix started elsewhere (the duplicates comparison)
 function advance(id) {
+  if (wbReturn) { const back = wbReturn; wbReturn = null; return back(); }
   const ids = queueIds(), pos = ids.indexOf(id);
   const next = pos >= 0 ? ids[pos + 1] : null;
   if (S.review_text) {            // it no longer belongs in a "needs a look" list
@@ -872,6 +879,7 @@ async function openDetail(id) {
 }
 
 function closeOverlays() {
+  wbReturn = null;
   detail.classList.remove("open", "wide"); detail.setAttribute("aria-hidden", "true");
   $("#filters").classList.remove("open"); $("#scrim").classList.remove("open");
   $("#statusPanel").classList.remove("open"); closeMenu();

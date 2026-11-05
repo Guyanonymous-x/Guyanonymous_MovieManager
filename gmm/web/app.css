@@ -402,3 +402,5 @@ body.tab-sets #viewSeg, body.tab-tv #viewSeg, body.tab-dupes #viewSeg, body.tab-
 .cmp-foot { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 4px 22px 28px; }
 .cmp-foot .num { flex: 1 1 260px; font-size: 12.5px; }
 @media (max-width: 860px) { .dupe { grid-template-columns: 44px 1fr; } .dupe .free { grid-column: 2; text-align: left; } .dupe .free b { display: inline; margin-right: 6px; } }
+
+.col-acts { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin: 2px 0 8px; font-size: 12.5px; }

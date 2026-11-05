@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from .rename import folder_is_dedicated, sidecars, split_part
 
@@ -29,19 +29,23 @@ def _norm(s: str) -> str:
 
 
 # ------------------------------------------------------------------ grouping
+_PLACEHOLDER = re.compile(r"^\s*(season\s*\d+\s*,\s*)?episode\s*\d+\s*$", re.I)
+
 def find_groups(con) -> list[dict]:
     """Groups of 2+ copies. A copy is one file, or all parts of one split film."""
     rows = con.execute(
-        """SELECT jf_id, name, year, imdb_id, tmdb_id, p_title, p_year, path, folder, file_name, size_bytes,
-                  resolution, status, drive, p_edition
+        """SELECT jf_id, name, year, imdb_id, tmdb_id, p_title, p_year, p_imdb_id, path, folder, file_name,
+                  size_bytes, resolution, status, drive, p_edition
            FROM titles WHERE kind = 'movie' AND in_library = 1 AND status != 'removed'""").fetchall()
     copies: dict[tuple, dict] = {}
     for r in rows:
         base, part = split_part(os.path.splitext(r["file_name"] or "")[0])
         key = (r["folder"].lower(), base.lower()) if part is not None else ("file", r["jf_id"])
-        c = copies.setdefault(key, {"ids": [], "size": 0, "row": r})
+        c = copies.setdefault(key, {"ids": [], "size": 0, "row": r, "part": part})
         c["ids"].append(r["jf_id"])
         c["size"] += r["size_bytes"] or 0
+        if part is not None and (c["part"] is None or part < c["part"]):
+            c["row"], c["part"] = r, part        # a split film is judged by its first part
     # union-find over copies sharing an ID or a (name, year)
     parent = {k: k for k in copies}
 
@@ -55,12 +59,16 @@ def find_groups(con) -> list[dict]:
     for k, c in copies.items():
         r = c["row"]
         keys = []
-        if r["imdb_id"]:
-            keys.append("i:" + r["imdb_id"])
-        if r["tmdb_id"]:
-            keys.append("t:" + r["tmdb_id"])
+        if r["p_imdb_id"]:
+            # an IMDb ID written in the file name wins: Jellyfin's match may be wrong
+            keys.append("i:" + r["p_imdb_id"])
+        elif not _PLACEHOLDER.match(r["name"] or ""):   # "Season 2, Episode 2" = Jellyfin guessed a TV episode
+            if r["imdb_id"]:
+                keys.append("i:" + r["imdb_id"])
+            if r["tmdb_id"]:
+                keys.append("t:" + r["tmdb_id"])
         if not keys:                         # unidentified: fall back to name + year from the file name
-            title, year = r["p_title"] or r["name"], r["p_year"] or r["year"]
+            title, year = r["p_title"] or r["name"], r["p_year"]   # a year from the file name, not Jellyfin's guess
             if title and year:
                 keys.append(f"n:{_norm(title)}:{year}")
         for kk in keys:
@@ -73,6 +81,14 @@ def find_groups(con) -> list[dict]:
     groups = defaultdict(list)
     for k in copies:
         groups[find(k)].append(copies[k])
+    # Episodes of a show filed as movies all carry the show's ID. When most copies in a group have
+    # different titles of their own, split it by those titles so only real repeats remain.
+    for root, members in list(groups.items()):
+        titles = [_norm(m["row"]["p_title"] or "") + "|" + _norm(m["row"]["name"] or "") for m in members]
+        if len(members) >= 5 and len(set(titles)) >= 0.6 * len(members):
+            del groups[root]
+            for m, t in zip(members, titles):
+                groups[(root, t)].append(m)
     out = []
     for members in groups.values():
         if len(members) < 2:
@@ -80,10 +96,11 @@ def find_groups(con) -> list[dict]:
         ids = sorted(i for m in members for i in m["ids"])
         sizes = [m["size"] for m in members]
         r0 = max(members, key=lambda m: m["size"])["row"]
+        common = Counter((m["row"]["name"], m["row"]["year"]) for m in members).most_common(1)[0][0]
         out.append({
             "key": hashlib.sha1(",".join(ids).encode()).hexdigest()[:16],
-            "ids": ids, "jf_ids": [m["ids"][0] for m in members],
-            "title": r0["name"], "year": r0["year"] or r0["p_year"],
+            "ids": ids, "jf_ids": [m["row"]["jf_id"] for m in members],
+            "title": common[0], "year": common[1] or r0["p_year"],
             "copies": len(members), "size": sum(sizes), "free": sum(sizes) - max(sizes),
             "resolutions": sorted({m["row"]["resolution"] or "?" for m in members},
                                   key=lambda x: -RES_RANK.get(x, 0)),
