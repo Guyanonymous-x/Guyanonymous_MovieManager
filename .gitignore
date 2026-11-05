@@ -33,4 +33,4 @@ desktop.ini
 .DS_Store
 
 # --- Local release copies (git already holds the history) ---
-!releases/
+\!releases/
