@@ -14,10 +14,15 @@ The parser (`gmm/naming.py`) reads folder and file names; it never touches the d
 | Resolution | `[1080p]`, `2160p`, `4K`, `UHD` | `4K`/`UHD` → `2160p` |
 | 3D | `3D`, `SBS`, `HSBS`, `OU`, `MVC` | |
 | IDs | `tt0076759`, `[imdbid-tt…]`, `{imdb-tt…}`, `[tmdbid-…]` | An IMDb ID in the name is trusted over everything else |
-| Episode | `S01E03`, `S02E05E06`, `S01E01-02`, `1x03` | Words straight after it become the episode title |
+| Year range | `(1938-2004)`, `(1967-69)`, `(1937, 15 chapters)` | First year is the year; the end year is kept separately |
+| Episode | `S01E03`, `S02E05E06`, `S01E01-02`, `1x03`, `S04X01` | Words straight after it become the episode title |
+| Loose episode | `Season 06 Episode 08`, `Ep. 47`, `epi 4`, `Chapter 04`, `E12` | Only when no release year follows, so `John Wick Chapter 2 (2017)` stays a movie |
+| Placeholders | `(tt)`, `(tttt)` | Left by old cataloguers when no IMDb ID was known; removed |
 | Technical tags | `BluRay`, `REMUX`, `WEB-DL`, `x265`, `HEVC`, `HDR10`, `DTS-HD MA`, `5.1` | Stored, otherwise ignored |
 
 Anything else is kept as leftover tags.
+
+When a folder holds several separate videos (a box of shorts, a serial, a TV collection), its title and year describe the collection, so they are not copied onto each file. DVD structure files (`VTS_01_1.VOB`) take the folder's name instead.
 
 When folder and file disagree (different year or IMDb ID), the title is flagged for review rather than guessed.
 

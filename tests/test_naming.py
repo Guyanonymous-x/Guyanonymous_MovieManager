@@ -100,7 +100,44 @@ class EpisodeNames(unittest.TestCase):
         self.assertEqual((p.season, p.episode), (1, 3))
 
 
+class LooseEpisodesAndRanges(unittest.TestCase):
+    def test_year_range(self):
+        p = parse_name("Bugs Bunny Pack (1938-2004)")
+        self.assertEqual((p.title, p.year, p.year_end), ("Bugs Bunny Pack", 1938, 2004))
+        p = parse_name("Aquaman (1967-69)")
+        self.assertEqual((p.year, p.year_end), (1967, 1969))
+
+    def test_year_with_note(self):
+        p = parse_name("Dick Tracy - Republic Movie Serial (1937, 15 chapters)")
+        self.assertEqual((p.title, p.year), ("Dick Tracy - Republic Movie Serial", 1937))
+
+    def test_season_episode_words(self):
+        p = parse_name("ST17 Star Trek Ds9 Season 06 Episode 08 - Resurrection  (tt).avi")
+        self.assertEqual((p.kind, p.season, p.episode, p.episode_title), ("episode", 6, 8, "Resurrection"))
+
+    def test_ep_and_chapter(self):
+        self.assertEqual(parse_name("Bugs Bunny - (Ep. 47) - Baseball Bugs.avi").episode, 47)
+        self.assertEqual(parse_name("Dick Tracy - Chapter 04.avi").episode, 4)
+        p = parse_name("Flash Gordon's Trip to Mars (1938) epi 4 - Ancient Enemies.avi")
+        self.assertEqual((p.year, p.episode), (1938, 4))
+
+    def test_chapter_in_movie_title_with_year_after(self):
+        p = parse_name("John Wick Chapter 2 (2017) [1080p]")
+        self.assertEqual((p.kind, p.title), ("movie", "John Wick Chapter 2"))
+
+    def test_placeholder_removed(self):
+        self.assertEqual(parse_name("Alien (1979) (tt)").tags, [])
+
+
 class PathCombining(unittest.TestCase):
+    def test_shared_folder_keeps_file_title(self):
+        p = parse_path("Bugs Bunny Pack (1938-2004)", "Baseball Bugs.avi", shared_folder=True)
+        self.assertEqual((p.title, p.year), ("Baseball Bugs", None))
+
+    def test_dvd_structure(self):
+        p = parse_path("Out in the Sun [1960]", "VTS_01_1.VOB")
+        self.assertEqual((p.title, p.year), ("Out in the Sun", 1960))
+
     def test_folder_fills_gaps(self):
         p = parse_path("Movie Title (1999) tt0123456", "movie.title.1080p.mkv")
         self.assertEqual((p.year, p.imdb_id, p.resolution), (1999, "tt0123456", "1080p"))

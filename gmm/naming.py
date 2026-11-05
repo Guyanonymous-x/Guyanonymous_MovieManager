@@ -40,6 +40,18 @@ _SXXEYY_RE = re.compile(
 _NXNN_RE = re.compile(r"\b(?P<season>\d{1,2})x(?P<episode>\d{2,3})\b", re.I)
 
 _PAREN_YEAR_RE = re.compile(r"[\(\[]((?:18|19|20)\d{2})[\)\]]")
+# "(1938-2004)", "(1967 - 69)", "(1937, 15 chapters)", "[1960][...]"
+_YEAR_RANGE_RE = re.compile(
+    r"[\(\[]((?:18|19|20)\d{2})\s*(?:[-–]\s*((?:18|19|20)?\d{2})?|,[^\)\]]*)[\)\]]")
+_PLACEHOLDER_RE = re.compile(r"\(\s*t{2,}\s*\)|\[\s*t{2,}\s*\]", re.I)
+# Loose episode styles; only used when no release year follows them.
+_LOOSE_EP_RES = [
+    re.compile(r"\bSeason\s*(?P<season>\d{1,2})\s*[-,.]?\s*Ep(?:isode)?\.?\s*(?P<episode>\d{1,3})\b", re.I),
+    re.compile(r"\bS(?P<season>\d{1,2})X(?P<episode>\d{1,3})\b", re.I),
+    re.compile(r"\b(?:Ep(?:isode)?\.?|Epi|Chapter|Chap\.?|Part)\s*(?P<episode>\d{1,3})\b", re.I),
+    re.compile(r"\bE(?P<episode>\d{2,3})\b"),
+]
+DVD_STRUCTURE_RE = re.compile(r"(?i)^(VTS_\d+_\d+\.VOB|VIDEO_TS\.VOB|\d{5}\.m2ts)$")
 _BARE_YEAR_RE = re.compile(r"(?<![\w])((?:18|19|20)\d{2})(?![\w])")
 
 _RESOLUTION_RE = re.compile(
@@ -98,6 +110,7 @@ class ParsedName:
     kind: str = "unknown"            # movie | episode | unknown
     title: str = ""                  # full title as written, e.g. "Star Wars 01 - A New Hope"
     year: int | None = None
+    year_end: int | None = None      # for ranges like (1938-2004)
     series: str | None = None        # "Star Wars"
     series_number: int | None = None # 1
     subtitle: str | None = None      # "A New Hope"
@@ -296,6 +309,15 @@ def parse_name(name: str) -> ParsedName:
     m, text = _take(_TMDB_RE, text)
     if m:
         p.tmdb_id = int(m.group(1))
+    text = _PLACEHOLDER_RE.sub(" ", text)
+    rm = _YEAR_RANGE_RE.search(text)
+    if rm and rm.start() > 0:
+        start = int(rm.group(1))
+        end = rm.group(2)
+        if end:
+            end = int(end) if len(end) == 4 else int(str(start)[:2] + end)
+        p.year_end = end if end and end >= start else None
+        text = text[: rm.start()] + f" ({start}) " + text[rm.end():]
     text = re.sub(r"\s{2,}", " ", text).strip()
 
     ep = _SXXEYY_RE.search(text) or _NXNN_RE.search(text)
@@ -325,6 +347,24 @@ def parse_name(name: str) -> ParsedName:
         return p
 
     year, ys, ye = _choose_year(text)
+    for rx in _LOOSE_EP_RES:
+        lm = rx.search(text)
+        if lm and lm.start() > 0 and not (year and ys > lm.start()):
+            p.kind = "episode"
+            gd = lm.groupdict()
+            p.season = int(gd["season"]) if gd.get("season") else None
+            p.episode = int(gd["episode"])
+            before, tail = text[: lm.start()], text[lm.end():]
+            if year and ye <= lm.start():
+                p.year = year
+                before = before[:ys] + before[ye:]
+            p.title = _clean_title(re.sub(r"(?i)[\s-]*\bseason\s*\d+\s*$", "", before))
+            tail = _extract_tail(p, tail)
+            words = _leftover_tokens(re.split(r"[\[\{]", tail, maxsplit=1)[0])
+            if words:
+                p.episode_title = " ".join(words).strip(" -()")
+            p.tags = _leftover_tokens(tail)[len(words):]
+            return p
     if year:
         p.kind = "movie"
         p.year = year
@@ -362,11 +402,16 @@ def parse_name(name: str) -> ParsedName:
     return p
 
 
-def parse_path(folder_name: str | None, file_name: str | None) -> ParsedName:
+def parse_path(folder_name: str | None, file_name: str | None,
+               shared_folder: bool = False) -> ParsedName:
     """Combine what a movie's folder and file names say.
 
     The file usually carries the most detail; the folder fills gaps. If they
     disagree on year or IMDb ID, a warning is recorded for the review queue.
+
+    ``shared_folder`` means the folder holds several separate videos (a box of
+    shorts, a TV collection): then the folder's title, year and IDs describe
+    the collection, not this file, and are not copied onto it.
     """
     f = parse_name(file_name) if file_name else None
     d = parse_name(folder_name) if folder_name else None
@@ -378,6 +423,18 @@ def parse_path(folder_name: str | None, file_name: str | None) -> ParsedName:
         return f
 
     p = f
+    if DVD_STRUCTURE_RE.match(file_name or ""):
+        d.warnings.append("DVD/Blu-ray disc structure file")
+        d.kind = "movie" if d.kind == "unknown" else d.kind
+        return d
+    if shared_folder:
+        for attr in ("resolution", "source", "video_codec", "hdr", "three_d_format"):
+            if getattr(p, attr) in (None, "") and getattr(d, attr) not in (None, ""):
+                setattr(p, attr, getattr(d, attr))
+        p.is_3d = p.is_3d or d.is_3d
+        if p.kind == "unknown":
+            p.kind = d.kind
+        return p
     for attr in ("year", "imdb_id", "tmdb_id", "edition", "edition_key", "resolution",
                  "series", "series_number", "subtitle", "order_prefix", "three_d_format",
                  "source", "video_codec", "hdr"):
