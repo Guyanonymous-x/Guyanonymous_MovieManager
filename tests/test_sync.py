@@ -1,0 +1,95 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from gmm import catalog
+from gmm.sources import Record
+from gmm.sync import DriveCheck, Syncer, post_process
+
+
+class FakeDrives(DriveCheck):
+    def __init__(self, online):
+        super().__init__()
+        self.on = set(online)
+
+    def __call__(self, drive):
+        return drive in self.on
+
+
+def rec(i, path, **kw):
+    return Record(jf_id=f"{i:032x}", jf_type="Movie", name=kw.pop("name", f"Film {i}"), path=path,
+                  date_saved=f"2026-01-0{i} 00:00:00", **kw)
+
+
+class SyncRules(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.con = catalog.connect(Path(self.tmp.name) / "c.db")
+
+    def tearDown(self):
+        self.con.close()
+        self.tmp.cleanup()
+
+    def full_sync(self, records, online):
+        sy = Syncer(self.con, ["H:\\Movies", "Q:\\Movies"], FakeDrives(online))
+        for r in records:
+            sy.add(r)
+        res = sy.finish_full()
+        sy.refresh_drive_status()
+        post_process(self.con)
+        self.con.commit()
+        return res
+
+    def status(self):
+        return dict(self.con.execute("SELECT name, status FROM titles"))
+
+    def test_offline_drive_is_never_deleted(self):
+        a = rec(1, r"H:\Movies\Alien (1979)\Alien (1979).mkv", name="Alien",
+                people=[("Sigourney Weaver", "Actor", "Ripley", 0)], genres=["Horror"])
+        b = rec(2, r"Q:\Movies\Heat (1995)\Heat (1995).mkv", name="Heat")
+        self.full_sync([a, b], online={"H:\\", "Q:\\"})
+        self.con.execute("INSERT INTO custom_values VALUES (?, 'location', 'Shelf 3', '')", (a.jf_id,))
+        # H: switched off and Jellyfin no longer lists Alien
+        res = self.full_sync([b], online={"Q:\\"})
+        self.assertEqual(self.status(), {"Alien": "offline", "Heat": "online"})
+        self.assertEqual(res, {"not_in_jellyfin": 0, "kept_offline": 1})
+        # everything about Alien is still there
+        self.assertEqual(self.con.execute("SELECT count(*) FROM credits").fetchone()[0], 1)
+        self.assertEqual(self.con.execute("SELECT value FROM custom_values").fetchone()[0], "Shelf 3")
+        self.assertIsNotNone(self.con.execute("SELECT last_seen FROM titles WHERE name='Alien'").fetchone()[0])
+
+    def test_missing_with_drive_on_is_flagged_not_deleted(self):
+        a = rec(1, r"H:\Movies\Alien (1979)\Alien (1979).mkv", name="Alien")
+        self.full_sync([a], online={"H:\\"})
+        res = self.full_sync([], online={"H:\\"})
+        self.assertEqual(res["not_in_jellyfin"], 1)
+        self.assertEqual(self.status(), {"Alien": "not_in_jellyfin"})
+
+    def test_drive_coming_back_online(self):
+        a = rec(1, r"H:\Movies\Alien (1979)\Alien (1979).mkv", name="Alien")
+        self.full_sync([a], online=set())
+        self.assertEqual(self.status(), {"Alien": "offline"})
+        self.full_sync([a], online={"H:\\"})
+        self.assertEqual(self.status(), {"Alien": "online"})
+
+    def test_review_flags_and_parsing(self):
+        r1 = rec(1, r"P:\Movies\Hercules (2014) 3D HSBS\Hercules.2014.1080p.3D.HSBS.mp4",
+                 name="Hercules", year=1997, imdb_id="tt0119282", width=1920, height=1080)
+        r2 = rec(2, r"P:\Movies\Showname (2005)\Showname (2005) S01E03 [1080p].mkv", name="Showname")
+        self.full_sync([r1, r2], online={"P:\\"})
+        row = self.con.execute("SELECT kind, p_year, is_3d, review FROM titles WHERE name='Hercules'").fetchone()
+        self.assertEqual((row[0], row[1], row[2]), ("movie", 2014, 1))
+        self.assertIn("year 2014 in name, Jellyfin matched 1997", row[3])
+        self.assertIn("not in a current library folder", row[3])
+        self.assertEqual(self.con.execute("SELECT kind FROM titles WHERE name='Showname'").fetchone()[0], "episode")
+
+    def test_search_index(self):
+        a = rec(1, r"H:\Movies\Alien (1979)\Alien (1979).mkv", name="Alien",
+                people=[("Sigourney Weaver", "Actor", "Ripley", 0)])
+        self.full_sync([a], online={"H:\\"})
+        hit = self.con.execute("SELECT rowid FROM titles_fts WHERE titles_fts MATCH 'weaver'").fetchall()
+        self.assertEqual(len(hit), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

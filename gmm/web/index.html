@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1014">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Movie Manager</title>
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <button class="icon-btn only-narrow" id="filtersBtn" aria-label="Filters">
+    <svg viewBox="0 0 24 24"><path d="M3 5h18M6 12h12M10 19h4"/></svg>
+  </button>
+  <div class="brand"><span class="mark">G</span><span class="brand-name">Movie Manager</span></div>
+  <div class="search">
+    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="q" type="search" placeholder="Search titles, people, keywords, file names…" autocomplete="off" spellcheck="false">
+  </div>
+  <div class="top-tools">
+    <select id="sort" aria-label="Sort">
+      <option value="">Best match / A–Z</option>
+      <option value="name">Title A–Z</option>
+      <option value="year">Newest first</option>
+      <option value="year:asc">Oldest first</option>
+      <option value="added">Recently added</option>
+      <option value="rating">Highest rated</option>
+      <option value="runtime">Longest</option>
+      <option value="size">Largest file</option>
+      <option value="path">Folder</option>
+      <option value="random">Random</option>
+    </select>
+    <div class="seg" id="viewSeg">
+      <button data-view="grid" class="on" aria-label="Poster view"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="9" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
+      <button data-view="list" aria-label="List view"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    </div>
+    <button class="icon-btn" id="statusBtn" aria-label="Library status"><span class="dot" id="syncDot"></span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="filters" id="filters">
+    <div class="filters-head only-narrow"><b>Filters</b><button class="link" id="closeFilters">Done</button></div>
+
+    <section>
+      <div class="seg wide" id="kindSeg">
+        <button data-kind="movie" class="on">Movies</button>
+        <button data-kind="episode">Episodes</button>
+        <button data-kind="all">All</button>
+      </div>
+    </section>
+
+    <section>
+      <h3>Years</h3>
+      <div class="row2">
+        <input id="yearFrom" type="number" inputmode="numeric" placeholder="From" min="1880" max="2100">
+        <input id="yearTo" type="number" inputmode="numeric" placeholder="To" min="1880" max="2100">
+      </div>
+      <div class="chips" id="decades"></div>
+    </section>
+
+    <section>
+      <h3>People</h3>
+      <div class="ac">
+        <input id="personInput" placeholder="Actor, director, writer…" autocomplete="off">
+        <div class="ac-list" id="personList"></div>
+      </div>
+      <div class="seg small" id="roleSeg">
+        <button data-role="" class="on">Any role</button>
+        <button data-role="Actor">Actor</button>
+        <button data-role="Director">Director</button>
+        <button data-role="Writer">Writer</button>
+      </div>
+    </section>
+
+    <section>
+      <h3>Genres <span class="hint">click: include · again: exclude</span></h3>
+      <div class="chips" id="genres"></div>
+    </section>
+
+    <section>
+      <h3>Picture</h3>
+      <div class="chips" id="resChips">
+        <button class="chip" data-res="2160p">4K</button>
+        <button class="chip" data-res="1080p">1080p</button>
+        <button class="chip" data-res="720p">720p</button>
+        <button class="chip" data-res="576p">576p</button>
+        <button class="chip" data-res="480p">480p</button>
+      </div>
+      <div class="chips">
+        <button class="chip" data-flag="is3d">3D</button>
+        <button class="chip" data-flag="hdr">HDR / Dolby Vision</button>
+        <button class="chip" data-flag="edition">Special editions</button>
+      </div>
+    </section>
+
+    <section>
+      <h3>Language</h3>
+      <div class="chips">
+        <button class="chip" data-flag="not_english">Not English</button>
+        <button class="chip" data-flag="subs">Has subtitles</button>
+      </div>
+      <div class="row2">
+        <select id="audioLang"><option value="">Audio: any</option></select>
+        <select id="subLang"><option value="">Subtitles: any</option></select>
+      </div>
+    </section>
+
+    <section>
+      <h3>Country</h3>
+      <div class="ac">
+        <input id="countryInput" placeholder="Production country…" autocomplete="off">
+        <div class="ac-list" id="countryList"></div>
+      </div>
+    </section>
+
+    <section>
+      <h3>Keyword</h3>
+      <div class="ac">
+        <input id="tagInput" placeholder="TMDB keyword, e.g. time travel…" autocomplete="off">
+        <div class="ac-list" id="tagList"></div>
+      </div>
+    </section>
+
+    <section>
+      <h3>Library</h3>
+      <div class="chips">
+        <button class="chip" data-status="online">On a drive that's on</button>
+        <button class="chip" data-status="offline">Drive switched off</button>
+        <button class="chip" data-status="not_in_jellyfin">Gone from Jellyfin</button>
+      </div>
+      <div class="chips" id="driveChips"></div>
+      <div class="chips">
+        <button class="chip" data-played="0">Unwatched</button>
+        <button class="chip" data-played="1">Watched</button>
+      </div>
+    </section>
+
+    <section>
+      <h3>Needs a look</h3>
+      <div class="chips" id="reviewChips">
+        <button class="chip warn" data-review="Jellyfin matched">Possible wrong match</button>
+        <button class="chip warn" data-review="not identified">Not identified</button>
+        <button class="chip warn" data-review="very short">Very short</button>
+        <button class="chip warn" data-review="name says">Resolution label wrong</button>
+        <button class="chip warn" data-review="no year">No year in name</button>
+      </div>
+    </section>
+
+    <button class="btn ghost full" id="clearAll">Clear all filters</button>
+  </aside>
+
+  <main class="results">
+    <div class="bar">
+      <div class="count" id="count">Loading…</div>
+      <div class="active" id="active"></div>
+    </div>
+    <div id="grid" class="grid"></div>
+    <div id="more" class="more"></div>
+  </main>
+</div>
+
+<aside class="detail" id="detail" aria-hidden="true">
+  <button class="icon-btn close" id="closeDetail" aria-label="Close">
+    <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+  </button>
+  <div id="detailBody"></div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<div class="menu" id="menu" role="menu"></div>
+<div class="panel" id="statusPanel"></div>
+<div class="toast" id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

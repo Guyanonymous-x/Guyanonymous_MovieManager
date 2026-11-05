@@ -1,0 +1,452 @@
+/* Guyanonymous Movie Manager: search screen. Plain JavaScript, no libraries. */
+(() => {
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const api = async (path, opts) => {
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+};
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
+const LANGS = [["eng","English"],["fre","French"],["ger","German"],["spa","Spanish"],["ita","Italian"],["jpn","Japanese"],
+  ["chi","Chinese"],["kor","Korean"],["rus","Russian"],["hin","Hindi"],["por","Portuguese"],["dut","Dutch"],["swe","Swedish"],
+  ["dan","Danish"],["nor","Norwegian"],["fin","Finnish"],["pol","Polish"],["cze","Czech"],["hun","Hungarian"],["gre","Greek"],
+  ["tur","Turkish"],["ara","Arabic"],["heb","Hebrew"],["tha","Thai"],["ind","Indonesian"],["vie","Vietnamese"],["tgl","Tagalog"]];
+const LANG_NAME = Object.fromEntries(LANGS);
+const FLAG_LABEL = { is3d: "3D", hdr: "HDR", edition: "Special editions", not_english: "Not English", subs: "Has subtitles" };
+const STATUS_LABEL = { online: "Drive on", offline: "Drive off", not_in_jellyfin: "Gone from Jellyfin" };
+const RES_LABEL = { "2160p": "4K", "1080p": "1080p", "720p": "720p", "576p": "576p", "480p": "480p" };
+
+// ------------------------------------------------------------------ state
+const blank = () => ({ q: "", kind: "movie", year_from: "", year_to: "", person: [], genre: [], not_genre: [], res: [],
+  flags: [], audio_lang: "", sub_lang: "", country: [], tag: [], status: [], drive: [], played: "", review_text: "",
+  sort: "", view: "grid" });
+let S = blank();
+let server = { local: false, drives: [] };
+let page = 0, total = 0, loading = false, done = false, items = new Map(), seq = 0;
+
+function fromHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const s = blank();
+  for (const [k, v] of p) {
+    if (Array.isArray(s[k])) s[k].push(v); else if (k in s) s[k] = v;
+  }
+  S = s;
+}
+function toHash() {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(S)) {
+    if (Array.isArray(v)) v.forEach(x => p.append(k, x));
+    else if (v && !(k === "kind" && v === "movie") && !(k === "view" && v === "grid")) p.set(k, v);
+  }
+  const h = p.toString();
+  if (location.hash.slice(1) !== h) history.replaceState(null, "", h ? "#" + h : location.pathname);
+}
+function apiParams(extra = {}) {
+  const p = new URLSearchParams();
+  if (S.q) p.set("q", S.q);
+  p.set("kind", S.kind);
+  ["year_from", "year_to", "audio_lang", "sub_lang", "played", "review_text"].forEach(k => S[k] && p.set(k, S[k]));
+  ["person", "genre", "not_genre", "res", "country", "tag", "status", "drive"].forEach(k => S[k].forEach(v => p.append(k, v)));
+  S.flags.forEach(f => p.set(f, "1"));
+  if (S.sort) { const [s, d] = S.sort.split(":"); p.set("sort", s); if (d) p.set("dir", d); }
+  for (const [k, v] of Object.entries(extra)) p.set(k, v);
+  return p;
+}
+
+// ------------------------------------------------------------------ results
+const grid = $("#grid"), more = $("#more");
+
+function fmtSize(b) { if (!b) return ""; const g = b / 1073741824; return g >= 1 ? g.toFixed(1) + " GB" : Math.round(b / 1048576) + " MB"; }
+function fmtRun(m) { if (!m) return ""; m = Math.round(m); return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m` : `${m}m`; }
+function yearOf(it) { return it.year || it.p_year || ""; }
+function initials(name) { return esc((name || "?").slice(0, 40)); }
+function epLabel(it) { return it.kind === "episode" && it.p_episode != null ? `S${String(it.p_season ?? 0).padStart(2, "0")}E${String(it.p_episode).padStart(2, "0")}` : ""; }
+
+function badges(it) {
+  const b = [];
+  if (it.resolution === "2160p") b.push('<span class="b k4">4K</span>');
+  if (it.is_3d) b.push('<span class="b d3">3D</span>');
+  if (it.p_edition) b.push(`<span class="b">${esc(it.p_edition.length > 14 ? it.p_edition.slice(0, 13) + "…" : it.p_edition)}</span>`);
+  if (it.needs_review) b.push('<span class="b rv" title="Needs a look">!</span>');
+  return b.join("");
+}
+
+function cardHTML(it) {
+  const off = it.status !== "online";
+  const sub = [yearOf(it), epLabel(it), fmtRun(it.runtime_min)].filter(Boolean).join(" · ");
+  return `<div class="card${off ? " offline" : ""}${it.played ? " played" : ""}" data-id="${it.jf_id}" tabindex="0">
+    <div class="poster">
+      <div class="ph">${initials(it.name)}</div>
+      <img loading="lazy" decoding="async" alt="" src="/img/${it.jf_id}?w=300" onerror="this.remove()">
+      <div class="badges">${badges(it)}</div>
+      <button class="more-btn" aria-label="Actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+      ${it.status === "offline" ? `<div class="offline-tag">Drive ${esc(it.drive)} off</div>` : it.status === "not_in_jellyfin" ? '<div class="offline-tag">Gone from Jellyfin</div>' : ""}
+    </div>
+    <div class="t" title="${esc(it.name)}">${esc(it.name)}</div>
+    <div class="s">${esc(sub)}</div>
+  </div>`;
+}
+
+function rowHTML(it) {
+  return `<div class="row${it.status !== "online" ? " offline" : ""}" data-id="${it.jf_id}" tabindex="0">
+    <img loading="lazy" alt="" src="/img/${it.jf_id}?w=80" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mini'}))">
+    <div style="min-width:0"><div class="nm">${esc(it.name)} ${badges(it).replace(/class="b/g, 'style="margin-left:4px" class="b')}</div>
+      <div class="sub">${it.needs_review && it.p_title && (it.p_title.toLowerCase() !== (it.name || "").toLowerCase() || (it.p_year && it.year && it.p_year !== it.year))
+        ? `<span class="fs">File says: ${esc(it.p_title)}${it.p_year ? " (" + esc(it.p_year) + ")" : ""}</span>`
+        : esc([epLabel(it), it.p_edition].filter(Boolean).join(" · "))}</div></div>
+    <div class="num">${esc(yearOf(it))}</div>
+    <div class="num">${esc(fmtRun(it.runtime_min))}</div>
+    <div class="num">${esc(RES_LABEL[it.resolution] || it.resolution || "")}</div>
+    <div class="st ${it.status}">${esc(it.status === "online" ? "On " + it.drive : it.status === "offline" ? "Off " + it.drive : "Gone")}</div>
+    <div class="num">${esc(fmtSize(it.size_bytes))}</div>
+    <div class="path" title="${esc(it.path)}">&lrm;${esc(it.path)}&lrm;</div>
+  </div>`;
+}
+
+async function load(reset) {
+  if (reset) {
+    page = 0; done = false; items.clear(); grid.scrollTop = 0;
+    grid.className = "grid" + (S.view === "list" ? " list" : "");
+    grid.innerHTML = S.view === "list" ? '<div class="row head"><div></div><div>Title</div><div>Year</div><div>Length</div><div>Picture</div><div>Drive</div><div>Size</div><div>File</div></div>' : "";
+    window.scrollTo({ top: 0 });
+  }
+  if (loading || done) return;
+  loading = true;
+  const my = ++seq;
+  more.textContent = "Loading…";
+  try {
+    const r = await api("/api/search?" + apiParams({ page, size: 60 }));
+    if (my !== seq) return;
+    total = r.total;
+    r.items.forEach(it => items.set(it.jf_id, it));
+    grid.insertAdjacentHTML("beforeend", r.items.map(S.view === "list" ? rowHTML : cardHTML).join(""));
+    page++;
+    done = page * 60 >= total;
+    $("#count").innerHTML = `<b>${total.toLocaleString()}</b> ${total === 1 ? "title" : "titles"}`;
+    more.textContent = done ? (total ? "" : "") : "";
+    if (!total) grid.innerHTML = '<div class="empty">Nothing matches these filters.</div>';
+  } catch (e) {
+    more.textContent = "Couldn't load: " + e.message;
+  } finally {
+    if (my === seq) loading = false;
+  }
+}
+new IntersectionObserver(e => { if (e[0].isIntersecting) load(false); }, { rootMargin: "800px" }).observe(more);
+
+let refreshTimer;
+function refresh(now) {
+  clearTimeout(refreshTimer);
+  const go = () => { seq++; loading = false; toHash(); renderFilters(); load(true); loadGenres(); };
+  now ? go() : (refreshTimer = setTimeout(go, 220));
+}
+
+// ------------------------------------------------------------------ filters UI
+function toggle(arr, v) { const i = arr.indexOf(v); i >= 0 ? arr.splice(i, 1) : arr.push(v); }
+
+function renderFilters() {
+  $("#q").value !== S.q && ($("#q").value = S.q);
+  $("#sort").value = S.sort;
+  $("#yearFrom").value = S.year_from; $("#yearTo").value = S.year_to;
+  $$("#kindSeg button").forEach(b => b.classList.toggle("on", b.dataset.kind === S.kind));
+  $$("#viewSeg button").forEach(b => b.classList.toggle("on", b.dataset.view === S.view));
+  $$("[data-res]").forEach(b => b.classList.toggle("on", S.res.includes(b.dataset.res)));
+  $$("[data-flag]").forEach(b => b.classList.toggle("on", S.flags.includes(b.dataset.flag)));
+  $$("[data-status]").forEach(b => b.classList.toggle("on", S.status.includes(b.dataset.status)));
+  $$("[data-drive]").forEach(b => b.classList.toggle("on", S.drive.includes(b.dataset.drive)));
+  $$("[data-played]").forEach(b => b.classList.toggle("on", S.played === b.dataset.played));
+  $$("[data-review]").forEach(b => b.classList.toggle("on", S.review_text === b.dataset.review));
+  $$("#decades .chip").forEach(b => b.classList.toggle("on", S.year_from === b.dataset.from && S.year_to === b.dataset.to));
+  $("#audioLang").value = S.audio_lang; $("#subLang").value = S.sub_lang;
+
+  const tags = [];
+  const add = (label, rm, cls = "") => tags.push({ label, rm, cls });
+  if (S.q) add(`“${S.q}”`, () => S.q = "");
+  if (S.year_from || S.year_to) add(`${S.year_from || "…"}–${S.year_to || "…"}`, () => { S.year_from = S.year_to = ""; });
+  S.person.forEach(p => add(p.includes(":") ? `${p.split(":")[1]} (${p.split(":")[0].toLowerCase()})` : p, () => toggle(S.person, p)));
+  S.genre.forEach(g => add(g, () => toggle(S.genre, g)));
+  S.not_genre.forEach(g => add("not " + g, () => toggle(S.not_genre, g), "not"));
+  S.res.forEach(r => add(RES_LABEL[r] || r, () => toggle(S.res, r)));
+  S.flags.forEach(f => add(FLAG_LABEL[f], () => toggle(S.flags, f)));
+  if (S.audio_lang) add("Audio: " + (LANG_NAME[S.audio_lang] || S.audio_lang), () => S.audio_lang = "");
+  if (S.sub_lang) add("Subtitles: " + (LANG_NAME[S.sub_lang] || S.sub_lang), () => S.sub_lang = "");
+  S.country.forEach(c => add(c, () => toggle(S.country, c)));
+  S.tag.forEach(t => add("#" + t, () => toggle(S.tag, t)));
+  S.status.forEach(s => add(STATUS_LABEL[s], () => toggle(S.status, s)));
+  S.drive.forEach(d => add("Drive " + d, () => toggle(S.drive, d)));
+  if (S.played) add(S.played === "1" ? "Watched" : "Unwatched", () => S.played = "");
+  if (S.review_text) add("Needs a look: " + ($(`[data-review="${CSS.escape(S.review_text)}"]`)?.textContent || S.review_text), () => S.review_text = "");
+  const box = $("#active");
+  box.innerHTML = tags.map((t, i) => `<span class="tag ${t.cls}">${esc(t.label)}<button data-i="${i}" aria-label="Remove">×</button></span>`).join("");
+  $$("button", box).forEach(b => b.onclick = () => { tags[+b.dataset.i].rm(); refresh(true); });
+}
+
+async function loadGenres() {
+  try {
+    const list = await api("/api/facet?" + apiParams({ facet: "genre" }));
+    const seen = new Set(list.map(g => g.value));
+    const extra = [...S.genre, ...S.not_genre].filter(g => !seen.has(g)).map(value => ({ value, count: 0 }));
+    $("#genres").innerHTML = [...extra, ...list].map(g => {
+      const st = S.genre.includes(g.value) ? "on" : S.not_genre.includes(g.value) ? "not" : "";
+      return `<button class="chip ${st}" data-genre="${esc(g.value)}">${esc(g.value)}${g.count ? `<small>${g.count.toLocaleString()}</small>` : ""}</button>`;
+    }).join("");
+    $$("#genres .chip").forEach(b => b.onclick = () => {
+      const g = b.dataset.genre;
+      if (S.genre.includes(g)) { toggle(S.genre, g); S.not_genre.push(g); }
+      else if (S.not_genre.includes(g)) toggle(S.not_genre, g);
+      else S.genre.push(g);
+      refresh(true);
+    });
+  } catch (e) { /* ignore */ }
+}
+
+function autocomplete(input, list, fetcher, pick) {
+  let items = [], hi = -1, t;
+  const close = () => { list.classList.remove("open"); hi = -1; };
+  const draw = () => {
+    list.innerHTML = items.map((x, i) => `<button class="${i === hi ? "hi" : ""}" data-i="${i}">${esc(x.label)}<small>${esc(x.note || "")}</small></button>`).join("");
+    list.classList.toggle("open", items.length > 0);
+    $$("button", list).forEach(b => b.onmousedown = e => { e.preventDefault(); choose(+b.dataset.i); });
+  };
+  const choose = i => { if (items[i]) { pick(items[i]); input.value = ""; close(); } };
+  input.addEventListener("input", () => {
+    clearTimeout(t);
+    const q = input.value.trim();
+    if (q.length < 2) { items = []; return close(); }
+    t = setTimeout(async () => { items = await fetcher(q).catch(() => []); hi = -1; draw(); }, 160);
+  });
+  input.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown") { hi = Math.min(hi + 1, items.length - 1); draw(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { hi = Math.max(hi - 1, 0); draw(); e.preventDefault(); }
+    else if (e.key === "Enter") { choose(hi < 0 ? 0 : hi); e.preventDefault(); }
+    else if (e.key === "Escape") close();
+  });
+  input.addEventListener("blur", () => setTimeout(close, 120));
+}
+
+let role = "";
+function addPerson(name, r = role) { const v = r ? `${r}:${name}` : name; if (!S.person.includes(v)) S.person.push(v); refresh(true); }
+
+function setupFilters() {
+  const dec = [];
+  for (let d = 2020; d >= 1920; d -= 10) dec.push(`<button class="chip" data-from="${d}" data-to="${d + 9}">${d}s</button>`);
+  dec.push('<button class="chip" data-from="1880" data-to="1919">Silent era</button>');
+  $("#decades").innerHTML = dec.join("");
+  $$("#decades .chip").forEach(b => b.onclick = () => {
+    const on = S.year_from === b.dataset.from && S.year_to === b.dataset.to;
+    S.year_from = on ? "" : b.dataset.from; S.year_to = on ? "" : b.dataset.to; refresh(true);
+  });
+  const opts = LANGS.map(([c, n]) => `<option value="${c}">${n}</option>`).join("");
+  $("#audioLang").insertAdjacentHTML("beforeend", opts);
+  $("#subLang").insertAdjacentHTML("beforeend", opts);
+  $("#audioLang").onchange = e => { S.audio_lang = e.target.value; refresh(true); };
+  $("#subLang").onchange = e => { S.sub_lang = e.target.value; refresh(true); };
+
+  $("#q").addEventListener("input", e => { S.q = e.target.value.trim(); refresh(false); });
+  $("#sort").onchange = e => { S.sort = e.target.value; refresh(true); };
+  $("#yearFrom").onchange = e => { S.year_from = e.target.value; refresh(true); };
+  $("#yearTo").onchange = e => { S.year_to = e.target.value; refresh(true); };
+  $$("#kindSeg button").forEach(b => b.onclick = () => { S.kind = b.dataset.kind; refresh(true); });
+  $$("#viewSeg button").forEach(b => b.onclick = () => { S.view = b.dataset.view; refresh(true); });
+  $$("#roleSeg button").forEach(b => b.onclick = () => { role = b.dataset.role; $$("#roleSeg button").forEach(x => x.classList.toggle("on", x === b)); });
+  $$("[data-res]").forEach(b => b.onclick = () => { toggle(S.res, b.dataset.res); refresh(true); });
+  $$("[data-flag]").forEach(b => b.onclick = () => { toggle(S.flags, b.dataset.flag); refresh(true); });
+  $$("[data-status]").forEach(b => b.onclick = () => { toggle(S.status, b.dataset.status); refresh(true); });
+  $$("[data-played]").forEach(b => b.onclick = () => { S.played = S.played === b.dataset.played ? "" : b.dataset.played; refresh(true); });
+  $$("[data-review]").forEach(b => b.onclick = () => { S.review_text = S.review_text === b.dataset.review ? "" : b.dataset.review; refresh(true); });
+  $("#clearAll").onclick = () => { const v = S.view; S = blank(); S.view = v; refresh(true); };
+
+  autocomplete($("#personInput"), $("#personList"),
+    async q => (await api("/api/people?q=" + encodeURIComponent(q))).map(p => ({ label: p.name, note: `${p.n} · ${p.roles.replace(/,/g, ", ").toLowerCase()}` })),
+    x => addPerson(x.label));
+  autocomplete($("#countryInput"), $("#countryList"),
+    async q => (await api("/api/terms?kind=country&q=" + encodeURIComponent(q))).map(t => ({ label: t.value, note: t.n.toLocaleString() })),
+    x => { if (!S.country.includes(x.label)) S.country.push(x.label); refresh(true); });
+  autocomplete($("#tagInput"), $("#tagList"),
+    async q => (await api("/api/terms?kind=tag&q=" + encodeURIComponent(q))).map(t => ({ label: t.value, note: t.n.toLocaleString() })),
+    x => { if (!S.tag.includes(x.label)) S.tag.push(x.label); refresh(true); });
+
+  $("#filtersBtn").onclick = () => { $("#filters").classList.add("open"); $("#scrim").classList.add("open"); };
+  $("#closeFilters").onclick = closeOverlays;
+}
+
+// ------------------------------------------------------------------ detail
+const detail = $("#detail");
+async function openDetail(id) {
+  closeMenu();
+  detail.classList.add("open"); $("#scrim").classList.add("open"); detail.setAttribute("aria-hidden", "false");
+  $("#detailBody").innerHTML = '<div class="empty">Loading…</div>';
+  let d;
+  try { d = await api("/api/title/" + id); } catch (e) { $("#detailBody").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  items.set(d.jf_id, { ...items.get(d.jf_id), ...d });
+  const directors = d.credits.filter(c => c.type === "Director");
+  const writers = d.credits.filter(c => c.type === "Writer");
+  const cast = d.credits.filter(c => c.type === "Actor" || c.type === "GuestStar");
+  const producers = d.credits.filter(c => c.type === "Producer");
+  const pBtn = (c, note) => `<button class="person" data-person="${esc(c.name)}" data-role="${esc(c.type)}"><b>${esc(c.name)}</b>${note ? `<span>${esc(note)}</span>` : ""}</button>`;
+  const termChips = (kind, label) => (d.terms[kind] || []).length ? `<div class="dsec"><h4>${label}</h4><div class="chips">${d.terms[kind].map(v => `<button class="chip" data-term="${kind}" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div></div>` : "";
+  const meta = [d.year || d.p_year, fmtRun(d.runtime_min), d.official_rating, d.community_rating ? "★ " + (+d.community_rating).toFixed(1) : "",
+    d.critic_rating ? d.critic_rating + "% critics" : "", d.played ? "Watched" : ""].filter(Boolean);
+  const review = d.review ? `<div class="alert"><b>Needs a look</b><ul>${d.review.split("; ").map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>` : "";
+  const canAct = server.local && d.status === "online";
+  const why = !server.local ? "Only on the main PC" : d.status !== "online" ? `Drive ${d.drive} is off` : "";
+  const searchQ = encodeURIComponent(`${d.p_title || d.name} ${d.p_year || d.year || ""} film`);
+  $("#detailBody").innerHTML = `
+    <div class="hero">
+      <div class="poster"><div class="ph">${initials(d.name)}</div><img alt="" src="/img/${d.jf_id}?w=400" onerror="this.remove()"></div>
+      <div>
+        <div class="badges" style="position:static;margin-bottom:6px">${badges(d)}</div>
+        <h2>${esc(d.name)}</h2>
+        ${d.original_title ? `<div class="orig">${esc(d.original_title)}</div>` : ""}
+        <div class="meta">${meta.map(m => `<span>${esc(m)}</span>`).join("")}</div>
+        <div class="actions">
+          <button class="btn primary" data-act="open" ${canAct ? "" : `disabled title="${esc(why)}"`}>Open folder</button>
+          <button class="btn" data-act="play" ${canAct ? "" : `disabled title="${esc(why)}"`}>Play</button>
+          <button class="btn" data-act="copy">Copy path</button>
+          ${d.imdb_id ? `<a class="btn" href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener">IMDb</a>` : ""}
+          <a class="btn" href="https://www.google.com/search?q=${searchQ}" target="_blank" rel="noopener">Web search</a>
+        </div>
+      </div>
+    </div>
+    ${review}
+    ${d.overview ? `<div class="dsec"><div class="overview">${esc(d.overview)}</div></div>` : ""}
+    ${directors.length || writers.length ? `<div class="dsec"><h4>Made by</h4><div class="people">${directors.map(c => pBtn(c, "Director")).join("")}${writers.slice(0, 6).map(c => pBtn(c, "Writer")).join("")}</div></div>` : ""}
+    ${cast.length ? `<div class="dsec"><h4>Cast</h4><div class="people">${cast.slice(0, 30).map(c => pBtn(c, c.role)).join("")}</div>${cast.length > 30 ? `<div class="num" style="margin-top:6px">and ${cast.length - 30} more</div>` : ""}</div>` : ""}
+    ${termChips("genre", "Genres")}
+    ${termChips("country", "Countries")}
+    ${d.collection.length > 1 ? `<div class="dsec"><h4>In this collection</h4><div class="mini-list">${d.collection.map(c => `<button data-open="${c.jf_id}"><span>${esc(c.name)}</span><span class="num">${esc(c.year || "")}${c.status !== "online" ? " · drive off" : ""}</span></button>`).join("")}</div></div>` : ""}
+    ${d.versions.length ? `<div class="dsec"><h4>Other copies of this title</h4><div class="mini-list">${d.versions.map(v => `<button data-open="${v.jf_id}"><span>${esc(v.p_edition || v.name)}</span><span class="num">${esc(RES_LABEL[v.resolution] || v.resolution || "")} · ${esc(v.path.split("\\")[0])}</span></button>`).join("")}</div></div>` : ""}
+    <div class="dsec"><h4>File</h4><dl class="kv">
+      <dt>Path</dt><dd class="mono">${esc(d.path)}</dd>
+      <dt>Drive</dt><dd>${esc(d.drive)} · ${d.status === "online" ? "on" : d.status === "offline" ? `switched off${d.last_seen ? ` (last seen ${esc(d.last_seen.slice(0, 10))})` : ""}` : "no longer listed by Jellyfin"}</dd>
+      <dt>Size</dt><dd>${esc(fmtSize(d.size_bytes))}</dd>
+      <dt>Picture</dt><dd>${esc([d.width && d.height ? `${d.width}×${d.height}` : "", RES_LABEL[d.resolution] || d.resolution, d.video_codec, d.hdr].filter(Boolean).join(" · "))}</dd>
+      <dt>Audio</dt><dd>${esc((d.audio_langs || "").trim().split(" ").filter(Boolean).map(l => LANG_NAME[l] || l).join(", ") || "—")}${d.audio_channels ? ` · ${d.audio_channels} ch` : ""}</dd>
+      <dt>Subtitles</dt><dd>${esc((d.sub_langs || "").trim().split(" ").filter(Boolean).map(l => LANG_NAME[l] || l).join(", ") || (d.has_subtitles ? "yes" : "none"))}</dd>
+      <dt>Name says</dt><dd>${esc([d.p_title, d.p_year, d.p_edition, d.p_resolution && (RES_LABEL[d.p_resolution] || d.p_resolution), d.p_imdb_id].filter(Boolean).join(" · ") || "—")}</dd>
+      <dt>IDs</dt><dd>${d.imdb_id ? `<a href="https://www.imdb.com/title/${esc(d.imdb_id)}/" target="_blank" rel="noopener">${esc(d.imdb_id)}</a>` : "no IMDb"} · ${d.tmdb_id ? `<a href="https://www.themoviedb.org/movie/${esc(d.tmdb_id)}" target="_blank" rel="noopener">TMDB ${esc(d.tmdb_id)}</a>` : "no TMDB"}</dd>
+      <dt>Added</dt><dd>${esc((d.date_added || "").slice(0, 10))}</dd>
+    </dl></div>
+    ${termChips("studio", "Studios")}
+    ${(d.terms.tag || []).length ? `<div class="dsec"><h4>Keywords</h4><div class="chips">${d.terms.tag.slice(0, 40).map(v => `<button class="chip" data-term="tag" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div></div>` : ""}
+    ${producers.length ? `<div class="dsec"><h4>Producers</h4><div class="people">${producers.slice(0, 10).map(c => pBtn(c, "")).join("")}</div></div>` : ""}
+  `;
+  const body = $("#detailBody");
+  $$("[data-person]", body).forEach(b => b.onclick = () => { closeOverlays(); addPerson(b.dataset.person, b.dataset.role === "GuestStar" ? "" : b.dataset.role); });
+  $$("[data-term]", body).forEach(b => b.onclick = () => {
+    const k = b.dataset.term, v = b.dataset.v;
+    const key = k === "genre" ? "genre" : k === "country" ? "country" : k === "tag" ? "tag" : null;
+    if (key && !S[key].includes(v)) S[key].push(v);
+    if (k === "studio") S.q = v;
+    closeOverlays(); refresh(true);
+  });
+  $$("[data-open]", body).forEach(b => b.onclick = () => openDetail(b.dataset.open));
+  $$("[data-act]", body).forEach(b => b.onclick = () => act(b.dataset.act, d));
+}
+
+function closeOverlays() {
+  detail.classList.remove("open"); detail.setAttribute("aria-hidden", "true");
+  $("#filters").classList.remove("open"); $("#scrim").classList.remove("open");
+  $("#statusPanel").classList.remove("open"); closeMenu();
+}
+$("#closeDetail").onclick = closeOverlays;
+$("#scrim").onclick = closeOverlays;
+
+// ------------------------------------------------------------------ actions + context menu
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2600); }
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const ta = Object.assign(document.createElement("textarea"), { value: text }); document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+  toast("Copied: " + (text.length > 70 ? "…" + text.slice(-68) : text));
+}
+async function act(what, it) {
+  const folder = it.path.slice(0, it.path.lastIndexOf("\\"));
+  try {
+    if (what === "open") { await post("/api/open-folder", { id: it.jf_id }); toast("Opened in Explorer"); }
+    else if (what === "play") { await post("/api/play", { id: it.jf_id }); toast("Opening in your default player"); }
+    else if (what === "copy") copy(it.path);
+    else if (what === "copyFolder") copy(folder);
+    else if (what === "imdb" && it.imdb_id) window.open(`https://www.imdb.com/title/${it.imdb_id}/`, "_blank", "noopener");
+    else if (what === "web") window.open(`https://www.google.com/search?q=${encodeURIComponent(`${it.p_title || it.name} ${it.p_year || it.year || ""} film`)}`, "_blank", "noopener");
+    else if (what === "details") openDetail(it.jf_id);
+    else if (what === "similar" ) { S = { ...blank(), view: S.view, q: it.p_title || it.name }; refresh(true); }
+  } catch (e) { toast(e.message); }
+}
+
+const menu = $("#menu");
+function closeMenu() { menu.classList.remove("open"); }
+function openMenu(it, x, y) {
+  const off = it.status !== "online";
+  const why = !server.local ? "main PC only" : off ? `drive ${it.drive} off` : "";
+  menu.innerHTML = `<div class="mh">${esc(it.name)}${yearOf(it) ? ` (${esc(yearOf(it))})` : ""}</div>
+    <button data-a="details">Show details</button><hr>
+    <button data-a="open" ${server.local && !off ? "" : "disabled"}>Open folder in Explorer${why ? `<small>${esc(why)}</small>` : ""}</button>
+    <button data-a="play" ${server.local && !off ? "" : "disabled"}>Play in default player${why ? `<small>${esc(why)}</small>` : ""}</button>
+    <button data-a="copyFolder">Copy folder path</button>
+    <button data-a="copy">Copy file path</button><hr>
+    <button data-a="imdb" ${it.imdb_id ? "" : "disabled"}>Open on IMDb${it.imdb_id ? "" : "<small>no ID</small>"}</button>
+    <button data-a="web">Search the web for this title</button>
+    <button data-a="similar">Find other copies by name</button>`;
+  menu.classList.add("open");
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
+  $$("button", menu).forEach(b => b.onclick = () => { closeMenu(); act(b.dataset.a, it); });
+}
+
+grid.addEventListener("click", e => {
+  const el = e.target.closest("[data-id]"); if (!el) return;
+  const it = items.get(el.dataset.id);
+  if (e.target.closest(".more-btn")) { const r = e.target.closest(".more-btn").getBoundingClientRect(); openMenu(it, r.left, r.bottom + 4); e.stopPropagation(); return; }
+  openDetail(el.dataset.id);
+});
+grid.addEventListener("contextmenu", e => {
+  const el = e.target.closest("[data-id]"); if (!el) return;
+  e.preventDefault(); openMenu(items.get(el.dataset.id), e.clientX, e.clientY);
+});
+grid.addEventListener("keydown", e => { const el = e.target.closest("[data-id]"); if (el && e.key === "Enter") openDetail(el.dataset.id); });
+document.addEventListener("click", e => { if (!menu.contains(e.target)) closeMenu(); if (!e.target.closest("#statusPanel,#statusBtn")) $("#statusPanel").classList.remove("open"); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") closeOverlays();
+  if (e.key === "/" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); $("#q").focus(); }
+});
+addEventListener("scroll", closeMenu, { passive: true });
+
+// ------------------------------------------------------------------ status + sync
+async function loadStatus() {
+  try { server = await api("/api/status"); } catch { return; }
+  const dot = $("#syncDot");
+  dot.className = "dot " + (server.sync.running ? "busy" : "ok");
+  $("#driveChips").innerHTML = server.drives.map(d => `<button class="chip" data-drive="${esc(d.drive)}" title="${d.titles.toLocaleString()} titles">${esc(d.drive.replace("\\", ""))}${d.offline && !d.online ? " ·off" : ""}</button>`).join("");
+  $$("[data-drive]").forEach(b => { b.classList.toggle("on", S.drive.includes(b.dataset.drive)); b.onclick = () => { toggle(S.drive, b.dataset.drive); refresh(true); }; });
+  const p = $("#statusPanel");
+  const ls = server.last_sync ? new Date(server.last_sync).toLocaleString() : "never";
+  p.innerHTML = `<h3>Library</h3>
+    <div class="num">${(server.counts.movie || 0).toLocaleString()} movie files · ${(server.counts.episode || 0).toLocaleString()} episode files</div>
+    <div class="num">Last synced with Jellyfin: ${esc(ls)}</div>
+    <div class="drives">${server.drives.map(d => `<span>${esc(d.drive)}</span><span class="num">${d.titles.toLocaleString()} titles</span><span class="st ${d.online ? "online" : "offline"}">${d.online ? "on" : "off"}</span>`).join("")}</div>
+    <div class="num" style="margin-bottom:10px">${server.sync.running ? esc(server.sync.message) : server.sync.message ? esc(server.sync.message) : ""}</div>
+    <div style="display:flex;gap:8px">
+      <button class="btn primary" id="syncBtn" ${server.sync.running || !server.jellyfin ? "disabled" : ""}>Sync with Jellyfin</button>
+      <button class="btn" id="reviewBtn">${server.review.toLocaleString()} need a look</button>
+    </div>
+    ${server.jellyfin ? "" : '<div class="num" style="margin-top:8px">Add your Jellyfin API key to config.json to sync.</div>'}`;
+  const sb = $("#syncBtn");
+  if (sb) sb.onclick = async () => { await post("/api/sync"); toast("Sync started"); pollSync(); };
+  $("#reviewBtn").onclick = () => { S = { ...blank(), view: "list", review_text: "Jellyfin matched" }; closeOverlays(); refresh(true); };
+}
+function pollSync() {
+  loadStatus().then(() => { if (server.sync.running) setTimeout(pollSync, 1500); else { toast(server.sync.message || "Sync finished"); refresh(true); } });
+}
+$("#statusBtn").onclick = e => { e.stopPropagation(); loadStatus(); $("#statusPanel").classList.toggle("open"); };
+
+// ------------------------------------------------------------------ start
+fromHash();
+setupFilters();
+loadStatus().then(() => refresh(true));
+addEventListener("hashchange", () => { fromHash(); refresh(true); });
+})();

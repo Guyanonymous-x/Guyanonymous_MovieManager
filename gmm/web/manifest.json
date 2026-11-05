@@ -1,0 +1,9 @@
+{
+  "name": "Guyanonymous Movie Manager",
+  "short_name": "Movies",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e1014",
+  "theme_color": "#0e1014",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

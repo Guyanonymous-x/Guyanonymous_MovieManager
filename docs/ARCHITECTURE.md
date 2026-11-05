@@ -29,7 +29,9 @@
 
 ## Technology
 
-- Python 3.10+, standard library first, so it runs on any Windows PC without setup.
+- Python 3.10+, standard library only, so it runs on any Windows PC without installing packages.
+- Catalog: `data/catalog.db` (SQLite with FTS5 full-text search). Tables: `titles` (one per Jellyfin item, with parsed-name fields, file details, status and review notes), `people` + `credits`, `terms` + `title_terms` (genre, studio, keyword, country), `custom_values` (the user's own fields, never touched by sync).
+- Sync: `gmm/sync.py` reads Jellyfin's REST API (`gmm/sources/jellyfin_api.py`) or a backup copy of its database (`gmm/sources/jellyfin_dbcopy.py`). After the first full read, only items saved since the last sync are fetched; `--full` re-reads everything and is the only run that can mark titles as gone from Jellyfin.
 - A small local web server on the main PC; the interface is a web page usable from any browser on the home network, including phones (it can be added to the home screen).
 - Media details from Jellyfin; technical details (runtime, tracks) from ffprobe/MediaInfo where needed.
 

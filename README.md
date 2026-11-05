@@ -13,40 +13,43 @@ Jellyfin keeps doing what it does well (scanning, scraping, playing on TVs). Thi
 
 ## Status
 
-Early development (phase 0). Working now:
+Phase 1 is working: the catalog, sync and the search screen.
 
 | Piece | What it does |
 | --- | --- |
-| `gmm/naming.py` | Parses names like `Star Wars 01 - A New Hope (1977) Theatre Release [1080p]` into title, series, year, edition, resolution, IMDb ID, season/episode and tags |
-| `python -m gmm.survey` | Read-only survey of your media folders: a CSV of every video file and a summary report |
-| `python -m gmm.survey --jellyfin-db <copy of library.db>` | Same survey from a backup copy of Jellyfin's database, no drive access needed; compares each file name with what Jellyfin matched and writes a review list of likely wrong matches, unidentified titles and leftover entries |
-| `scripts/Backup-Jellyfin.ps1` | Backs up Jellyfin's database and settings to a dated folder |
-| `scripts/Restore-Jellyfin.ps1` | Restores one of those backups (after making a safety backup) |
-| `python -m gmm.release` | Copies the last commit into `!releases\V1`, `V2`, … and tags it in git |
+| `Movie Manager.cmd` | Double-click to start. Opens the search screen at `http://localhost:8765`. |
+| `Sync with Jellyfin.cmd` | Brings the catalog up to date (only what changed). The screen also has a Sync button. |
+| `gmm/sync.py` | Copies Jellyfin's library into the local catalog: titles, cast and crew, genres, studios, keywords, countries, audio and subtitle languages, picture details |
+| `gmm/server.py`, `gmm/web/` | The search screen, for browsers on the main PC and the home network (phones too) |
+| `gmm/naming.py` | Parses names like `Star Wars 01 - A New Hope (1977) Theatre Release [1080p]` |
+| `python -m gmm.survey` | Read-only survey of folder and file names |
+| `scripts/Backup-Jellyfin.ps1`, `Restore-Jellyfin.ps1` | Back up and restore Jellyfin's database and settings |
+| `python -m gmm.release` | Copies the last commit into `!releases\V1`, `V2`, … |
+
+### The search screen
+
+- Type anything: title, original title, cast or crew name, keyword, studio, or part of a file name.
+- Combine filters: years and decades, people (any role, actor, director, writer), genres (include or exclude), resolution, 3D, HDR, special editions, audio and subtitle language, not English, country, keyword, drive, watched.
+- **Needs a look** lists likely wrong matches (year or IMDb ID in the file name differs from Jellyfin's match), unidentified titles, very short files and wrong resolution labels.
+- Click a title for details: cast and crew (click a name to see everything with them), collection, other copies, full file information.
+- Right-click (or the ⋯ button) for **Open folder in Explorer**, **Play in default player**, copy paths, IMDb and web search. Open and Play work in a browser on the main PC; other devices can copy the path.
+- **Switched-off drives:** titles stay in the catalog, marked "drive off", and are never removed.
+
+### Phones and other PCs
+
+The app listens on your home network. On a phone, open `http://<main PC's address>:8765` (shown when the app starts) and use the browser's *Add to Home screen*. The first time, Windows may ask whether Python may use the network: allow it on private networks.
 
 ## Requirements
 
 - Windows 10 or 11
-- Python 3.10 or newer (no extra packages needed so far)
-- Jellyfin 10.9 or newer
+- Python 3.10 or newer (no extra packages)
+- Jellyfin 10.9 or newer, and an API key (Dashboard → API Keys)
 
 ## Getting started
 
-1. Copy `config.example.json` to `config.json` and fill in your own paths. `config.json` is ignored by git, so your paths and API key never leave your PC.
-2. Back up Jellyfin (see [docs/BACKUP.md](docs/BACKUP.md)):
-   ```
-   powershell -ExecutionPolicy Bypass -File scripts\Backup-Jellyfin.ps1 -DryRun
-   powershell -ExecutionPolicy Bypass -File scripts\Backup-Jellyfin.ps1
-   ```
-3. Survey your folders (reads names only, changes nothing):
-   ```
-   python -m gmm.survey
-   ```
-   Or, without touching the drives, from the backup made in step 2:
-   ```
-   python -m gmm.survey --jellyfin-db "backups\Jellyfin-backup-...\data\library.db"
-   ```
-   Results go to the `data` folder, which is also ignored by git.
+1. Copy `config.example.json` to `config.json` and fill in your own paths and Jellyfin API key. `config.json` is ignored by git, so your paths and key never leave your PC.
+2. Back up Jellyfin (see [docs/BACKUP.md](docs/BACKUP.md)).
+3. Double-click `Movie Manager.cmd`. The first run reads your whole library from Jellyfin.
 4. Run the tests: `python -m unittest`
 
 ## Documentation
