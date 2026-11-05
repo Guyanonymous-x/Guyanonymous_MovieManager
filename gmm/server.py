@@ -521,7 +521,25 @@ def lan_address() -> str | None:
         return None
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows, "reuse address" lets a second copy share the port silently,
+    # so an old copy keeps answering. Insist on exclusive use instead.
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def serve(cfg: dict, host: str, port: int, catalog_path: Path):
+    try:
+        httpd = Server((host, port), Handler)
+    except OSError:
+        print(f"Port {port} is already in use: Movie Manager is probably already running.")
+        print("Double-click 'Stop Movie Manager.cmd', then start it again.")
+        return
     Handler.app = App(cfg, catalog_path)
     if Handler.app.jf:
         try:
@@ -530,8 +548,6 @@ def serve(cfg: dict, host: str, port: int, catalog_path: Path):
         except Exception as e:      # noqa: BLE001
             print(f"  WARNING: can't reach Jellyfin at {Handler.app.jf.url} ({e}).")
             print("  Check jellyfin.url in config.json (Jellyfin: Dashboard > Networking > HTTP port).")
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    httpd.daemon_threads = True
     print(f"Guyanonymous Movie Manager {__version__}")
     print(f"  On this PC:      http://localhost:{port}")
     ip = lan_address()

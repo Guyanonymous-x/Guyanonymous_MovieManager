@@ -18,6 +18,7 @@ Phases 1–3 are working: the catalog, sync, the search screen, movie sets, TV s
 | Piece | What it does |
 | --- | --- |
 | `Movie Manager.cmd` | Double-click to start. Opens the search screen at `http://localhost:8765`. |
+| `Stop Movie Manager.cmd` | Stops every running copy (use it before starting a new version) |
 | `Sync with Jellyfin.cmd` | Brings the catalog up to date (only what changed). The screen also has a Sync button. |
 | `Cache posters.cmd` | Saves a copy of every poster while drives are on, so posters still show when they're off |
 | `Update sets from TMDB.cmd` | Optional: with a TMDB API key, learns every film in each TMDB collection ("3 of 5") |
