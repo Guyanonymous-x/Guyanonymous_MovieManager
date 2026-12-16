@@ -112,8 +112,8 @@ The app listens on your home network. On a phone, open `http://<main PC's addres
 - [Naming rules](docs/NAMING.md)
 - [Backup and restore](docs/BACKUP.md)
 
-## Licence
+## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md): free to use, change and share for any noncommercial purpose. Commercial use is not permitted.
+Free for non-commercial use, under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Your library, catalogue and backups are yours; film details and posters from TMDB or Jellyfin stay under those services' terms. For any other commercial use of the software, open an issue titled "Commercial license request" to ask for permission.
 
 Not affiliated with or endorsed by Jellyfin. Metadata will come from [TMDB](https://www.themoviedb.org); this product will use the TMDB API but is not endorsed or certified by TMDB.
